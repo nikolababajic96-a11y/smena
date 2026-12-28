@@ -1202,6 +1202,7 @@
 
     renderBackupsList();
     updatePwaStatusUI();
+    updateGcalStatusUI();
   }
 
   function renderBackupsList() {
@@ -1297,7 +1298,11 @@
       settings: {
         showHolidays: st.showHolidays !== false,
         hourlyRate: Math.max(0, Number(st.hourlyRate) || 620),
-        wideMode: Boolean(st.wideMode)
+        wideMode: Boolean(st.wideMode),
+        googleClientId: typeof st.googleClientId === 'string' ? st.googleClientId.trim() : '',
+        googleCalendarId: typeof st.googleCalendarId === 'string' ? st.googleCalendarId : '',
+        googleCalendarName: typeof st.googleCalendarName === 'string' ? st.googleCalendarName : '',
+        lastGcalSyncAt: typeof st.lastGcalSyncAt === 'string' ? st.lastGcalSyncAt : ''
       }
     };
   }
@@ -2194,6 +2199,731 @@
     );
   }
 
+  // =========================================================================
+  // Google Calendar OAuth 2.0 Integration (Client-Side GIS, Read-Only)
+  // Zero backend, zero Firebase, zero paid APIs; access token in RAM ONLY.
+  // =========================================================================
+  const GCAL_SCOPES = [
+    'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+    'https://www.googleapis.com/auth/calendar.events.readonly'
+  ];
+  const GCAL_API_BASE = 'https://www.googleapis.com/calendar/v3';
+  const GCAL_EXPIRY_BUFFER_S = 300;
+  const GCAL_AUTH_TIMEOUT_MS = 60000;
+
+  // In-memory token store only (NEVER persisted to localStorage/sessionStorage/IndexedDB)
+  const gcalAuth = {
+    tokenClient: null,
+    initializedClientId: '',
+    accessToken: null,
+    tokenExpiryTime: 0,
+    inFlight: null,
+    pendingResolve: null,
+    pendingReject: null
+  };
+
+  const gcalSync = {
+    calendars: [],
+    selectedCalendarId: '',
+    year: 2027,
+    items: [], // { uid, dateKey, title, timeLabel, startTime, note, overtime, isRecurring, autoShiftId, manualShiftId, manualInclude }
+    recurringCount: 0,
+    conflictMode: 'skip'
+  };
+
+  const DEFAULT_GOOGLE_CLIENT_ID = '287270666742-vk69qr1hs6tfgkvnee2u2vf20qs815kh.apps.googleusercontent.com';
+
+  function getStoredGoogleClientId() {
+    const saved = (state.settings && typeof state.settings.googleClientId === 'string')
+      ? state.settings.googleClientId.trim()
+      : '';
+    return saved || DEFAULT_GOOGLE_CLIENT_ID;
+  }
+
+  function isValidGoogleClientId(id) {
+    return /^[0-9a-zA-Z._-]+\.apps\.googleusercontent\.com$/.test(String(id || '').trim());
+  }
+
+  function saveGoogleClientId(rawId) {
+    const cleaned = String(rawId || '').trim();
+    if (cleaned && !isValidGoogleClientId(cleaned)) {
+      showGcalError('Neispravan format Client ID-ja. Treba da se završava sa „.apps.googleusercontent.com“.');
+      showSnackbar('Proveri format Google OAuth Client ID-ja');
+      return false;
+    }
+    state.settings.googleClientId = cleaned;
+    saveState();
+    // Reset GIS client if Client ID changed
+    if (gcalAuth.initializedClientId && gcalAuth.initializedClientId !== cleaned) {
+      clearGcalAccessToken();
+      gcalAuth.tokenClient = null;
+      gcalAuth.initializedClientId = '';
+    }
+    syncGoogleClientIdInputs();
+    updateGcalStatusUI();
+    hideGcalError();
+    showSnackbar(cleaned ? 'Google OAuth Client ID je sačuvan lokalno' : 'Google OAuth Client ID je uklonjen');
+    return true;
+  }
+
+  function syncGoogleClientIdInputs() {
+    const id = getStoredGoogleClientId();
+    const sIn = document.getElementById('set-gcal-client-id');
+    const mIn = document.getElementById('gcal-client-id-input');
+    if (sIn && document.activeElement !== sIn) sIn.value = id;
+    if (mIn && document.activeElement !== mIn) mIn.value = id;
+  }
+
+  function hasValidGcalToken() {
+    return Boolean(gcalAuth.accessToken && gcalAuth.tokenExpiryTime && Date.now() < gcalAuth.tokenExpiryTime);
+  }
+
+  function clearGcalAccessToken() {
+    gcalAuth.accessToken = null;
+    gcalAuth.tokenExpiryTime = 0;
+    const rej = gcalAuth.pendingReject;
+    gcalAuth.pendingResolve = null;
+    gcalAuth.pendingReject = null;
+    gcalAuth.inFlight = null;
+    if (rej) rej(new Error('Google sesija je poništena.'));
+  }
+
+  function revokeGcalAccessToken() {
+    const tok = gcalAuth.accessToken;
+    clearGcalAccessToken();
+    if (tok && window.google && window.google.accounts && window.google.accounts.oauth2) {
+      try { window.google.accounts.oauth2.revoke(tok, () => {}); } catch {}
+    }
+    gcalSync.calendars = [];
+    gcalSync.items = [];
+    document.getElementById('gcal-connected-area').style.display = 'none';
+    document.getElementById('gcal-preview-area').style.display = 'none';
+    document.getElementById('gcal-connect-box').style.display = 'block';
+    hideGcalProgress();
+    hideGcalError();
+    updateGcalStatusUI();
+    showSnackbar('Veza sa Google nalogom je prekinuta');
+  }
+
+  function initGcalTokenClient(clientId) {
+    if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+      throw new Error('Google Identity biblioteka nije učitana. Proveri internet vezu i osveži stranicu.');
+    }
+    if (!isValidGoogleClientId(clientId)) {
+      throw new Error('Unesi ispravan Google OAuth Web Client ID (...apps.googleusercontent.com) pre povezivanja.');
+    }
+    if (gcalAuth.tokenClient && gcalAuth.initializedClientId === clientId) return;
+
+    gcalAuth.tokenClient = window.google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: GCAL_SCOPES.join(' '),
+      callback: res => {
+        const resolve = gcalAuth.pendingResolve;
+        const reject = gcalAuth.pendingReject;
+        gcalAuth.pendingResolve = null;
+        gcalAuth.pendingReject = null;
+        gcalAuth.inFlight = null;
+
+        if (res && res.error) {
+          const msg = res.error === 'access_denied'
+            ? 'Pristup je odbijen. Proveri da li je tvoj Google nalog dodat u „Test users“ na OAuth Consent Screen-u.'
+            : (res.error_description || res.error);
+          if (reject) reject(new Error(msg));
+          return;
+        }
+        if (!res || !res.access_token) {
+          if (reject) reject(new Error('Google nije vratio pristupni token.'));
+          return;
+        }
+        const exp = Number(res.expires_in) || 3599;
+        gcalAuth.accessToken = res.access_token;
+        gcalAuth.tokenExpiryTime = Date.now() + Math.max(60, exp - GCAL_EXPIRY_BUFFER_S) * 1000;
+        if (resolve) resolve(res.access_token);
+      },
+      error_callback: err => {
+        const reject = gcalAuth.pendingReject;
+        gcalAuth.pendingResolve = null;
+        gcalAuth.pendingReject = null;
+        gcalAuth.inFlight = null;
+        const type = err && err.type ? err.type : '';
+        const msg = type === 'popup_closed'
+          ? 'Prozor za Google prijavu je zatvoren pre završetka.'
+          : (type === 'popup_failed_to_open'
+            ? 'Pregledač je blokirao iskačući prozor za Google prijavu. Dozvoli pop-up i pokušaj ponovo.'
+            : ((err && err.message) || 'Greška pri Google OAuth autorizaciji.'));
+        if (reject) reject(new Error(msg));
+      }
+    });
+    gcalAuth.initializedClientId = clientId;
+  }
+
+  function requestGcalAccessToken(promptMode = '') {
+    if (hasValidGcalToken()) return Promise.resolve(gcalAuth.accessToken);
+    if (navigator.onLine === false) {
+      return Promise.reject(new Error('Nema internet veze. Poveži telefon na internet da bi preuzeo Google Kalendar.'));
+    }
+
+    const clientId = getStoredGoogleClientId();
+    initGcalTokenClient(clientId);
+    if (gcalAuth.inFlight) return gcalAuth.inFlight;
+
+    gcalAuth.inFlight = new Promise((resolve, reject) => {
+      const tid = setTimeout(() => {
+        if (!gcalAuth.pendingReject) return;
+        gcalAuth.pendingResolve = null;
+        gcalAuth.pendingReject = null;
+        gcalAuth.inFlight = null;
+        reject(new Error('Isteklo je vreme za Google prijavu. Pokušaj ponovo.'));
+      }, GCAL_AUTH_TIMEOUT_MS);
+
+      gcalAuth.pendingResolve = tok => { clearTimeout(tid); resolve(tok); };
+      gcalAuth.pendingReject = err => { clearTimeout(tid); reject(err); };
+
+      try {
+        gcalAuth.tokenClient.requestAccessToken(promptMode ? { prompt: promptMode } : {});
+      } catch (err) {
+        clearTimeout(tid);
+        gcalAuth.pendingResolve = null;
+        gcalAuth.pendingReject = null;
+        gcalAuth.inFlight = null;
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    return gcalAuth.inFlight;
+  }
+
+  async function fetchGcalApi(url) {
+    const token = await requestGcalAccessToken();
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (res.status === 401) {
+      clearGcalAccessToken();
+      throw new Error('Google sesija je istekla (401). Dodirni „Poveži Google nalog“ za ponovnu autorizaciju.');
+    }
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const errJson = await res.json();
+        if (errJson && errJson.error && errJson.error.message) detail = errJson.error.message;
+      } catch {}
+      throw new Error(`Google Calendar API greška (${res.status}): ${detail}`);
+    }
+    return res.json();
+  }
+
+  function scoreCalendarForShifts(cal) {
+    const text = normalizeTextSr(`${cal.summaryOverride || ''} ${cal.summary || ''} ${cal.description || ''}`);
+    let score = 0;
+    if (state.settings.googleCalendarId && cal.id === state.settings.googleCalendarId) score += 100;
+    if (/\b(smene|smena|raspored smena|raspored)\b/.test(text)) score += 60;
+    if (/\b(posao|radno vreme|rad|shift|shifts|work|dezurstvo|brigada)\b/.test(text)) score += 35;
+    if (cal.primary) score += 10;
+    // Penalize holiday / birthday calendars
+    if (/\b(praznici|holidays|rodjendani|birthdays|contacts)\b/.test(text) || String(cal.id || '').includes('#holiday@')) {
+      score -= 80;
+    }
+    return score;
+  }
+
+  async function fetchAllGoogleCalendars() {
+    const all = [];
+    let pageToken = '';
+    do {
+      const qs = new URLSearchParams({ maxResults: '250', showDeleted: 'false', showHidden: 'false' });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const data = await fetchGcalApi(`${GCAL_API_BASE}/users/me/calendarList?${qs.toString()}`);
+      if (Array.isArray(data.items)) all.push(...data.items);
+      pageToken = data.nextPageToken || '';
+    } while (pageToken);
+    return all;
+  }
+
+  // Fetches ALL events for a full year (Jan 1 - Dec 31) with singleEvents=true so Google expands RRULE & exceptions!
+  async function fetchGoogleCalendarEventsForYear(calendarId, year) {
+    const yr = Number(year) || 2027;
+    const minKey = `${yr}-01-01`;
+    const maxKey = `${yr}-12-31`;
+
+    // Use generous UTC padding around Jan 1 and Dec 31 so Europe/Belgrade (CET/CEST) midnight events are never missed
+    const timeMin = `${yr - 1}-12-31T21:00:00Z`;
+    const timeMax = `${yr + 1}-01-01T03:00:00Z`;
+
+    const rawEvents = [];
+    let pageToken = '';
+    do {
+      const qs = new URLSearchParams({
+        singleEvents: 'true',
+        orderBy: 'startTime',
+        timeMin,
+        timeMax,
+        maxResults: '2500',
+        showDeleted: 'false'
+      });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const url = `${GCAL_API_BASE}/calendars/${encodeURIComponent(calendarId)}/events?${qs.toString()}`;
+      const data = await fetchGcalApi(url);
+      if (Array.isArray(data.items)) rawEvents.push(...data.items);
+      pageToken = data.nextPageToken || '';
+    } while (pageToken);
+
+    const parsedItems = [];
+    let seq = 0;
+
+    for (const ev of rawEvents) {
+      if (!ev || ev.status === 'cancelled' || !ev.start) continue;
+      const title = String(ev.summary || 'Događaj bez naziva').trim();
+      const desc = String(ev.description || '').trim();
+      const overtime = extractOvertimeFromText(desc);
+      const cleanNote = desc.replace(/Prekovremeno:\s*\+?\d+h\s*\|?\s*/i, '').trim();
+      const isRecurring = Boolean(ev.recurringEventId);
+
+      // All-day event (start.date / end.date — end.date is exclusive per Google Calendar API)
+      if (ev.start.date) {
+        const startKey = ev.start.date.slice(0, 10);
+        const endKey = ev.end && ev.end.date ? ev.end.date.slice(0, 10) : startKey;
+        const sDate = fromKey(startKey);
+        const eDate = fromKey(endKey);
+        const diffDays = Math.round((eDate - sDate) / 86400000);
+        const span = Math.max(1, Math.min(60, diffDays));
+        const detectedShift = detectShiftFromEvent(title, cleanNote, '');
+
+        for (let i = 0; i < span; i++) {
+          const d = new Date(sDate);
+          d.setDate(sDate.getDate() + i);
+          const dk = toKey(d);
+          if (dk < minKey || dk > maxKey) continue;
+          parsedItems.push({
+            uid: `gcal-${seq++}`,
+            gcalEventId: ev.id || '',
+            dateKey: dk,
+            title,
+            timeLabel: '',
+            startTime: '',
+            note: cleanNote,
+            overtime,
+            isRecurring,
+            autoShiftId: detectedShift,
+            manualShiftId: undefined,
+            manualInclude: undefined
+          });
+        }
+      } else if (ev.start.dateTime) {
+        // Timed event (handles overnight shifts like 22:00-06:00 as a single shift on start date!)
+        const sDt = new Date(ev.start.dateTime);
+        if (Number.isNaN(sDt.getTime())) continue;
+        const dk = toKey(sDt);
+        if (dk < minKey || dk > maxKey) continue;
+
+        const startTime = `${String(sDt.getHours()).padStart(2, '0')}:${String(sDt.getMinutes()).padStart(2, '0')}`;
+        let timeLabel = startTime;
+        if (ev.end && ev.end.dateTime) {
+          const eDt = new Date(ev.end.dateTime);
+          if (!Number.isNaN(eDt.getTime())) {
+            const endTime = `${String(eDt.getHours()).padStart(2, '0')}:${String(eDt.getMinutes()).padStart(2, '0')}`;
+            timeLabel = `${startTime}–${endTime}`;
+          }
+        }
+
+        const detectedShift = detectShiftFromEvent(title, cleanNote, startTime);
+        parsedItems.push({
+          uid: `gcal-${seq++}`,
+          gcalEventId: ev.id || '',
+          dateKey: dk,
+          title,
+          timeLabel,
+          startTime,
+          note: cleanNote,
+          overtime,
+          isRecurring,
+          autoShiftId: detectedShift,
+          manualShiftId: undefined,
+          manualInclude: undefined
+        });
+      }
+    }
+
+    const { unique } = deduplicateParsedItems(parsedItems);
+    return unique;
+  }
+
+  function showGcalError(msg) {
+    const el = document.getElementById('gcal-error-alert');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('visible');
+  }
+
+  function hideGcalError() {
+    const el = document.getElementById('gcal-error-alert');
+    if (el) el.classList.remove('visible');
+  }
+
+  function showGcalProgress(msg) {
+    const el = document.getElementById('gcal-progress');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('visible');
+  }
+
+  function hideGcalProgress() {
+    const el = document.getElementById('gcal-progress');
+    if (el) el.classList.remove('visible');
+  }
+
+  function updateGcalStatusUI() {
+    syncGoogleClientIdInputs();
+    const clientId = getStoredGoogleClientId();
+    const hasId = isValidGoogleClientId(clientId);
+    const connected = hasValidGcalToken();
+
+    const quickSub = document.getElementById('quick-gcal-sub');
+    const setSub = document.getElementById('settings-gcal-sub');
+    const setBadge = document.getElementById('settings-gcal-badge');
+    const lastSyncLbl = document.getElementById('gcal-last-sync-lbl');
+
+    const lastStr = state.settings.lastGcalSyncAt
+      ? `Poslednje osvežavanje: ${formatBackupTimestamp(state.settings.lastGcalSyncAt)}`
+      : '';
+    const calName = state.settings.googleCalendarName;
+
+    if (quickSub) {
+      if (lastStr && calName) quickSub.textContent = `${calName} · ${lastStr}`;
+      else if (hasId) quickSub.textContent = 'Spremno za povezivanje i osvežavanje 2027.';
+      else quickSub.textContent = 'Unesi OAuth Client ID i preuzmi raspored za 2027.';
+    }
+
+    if (setBadge) {
+      if (connected) {
+        setBadge.textContent = 'Povezano';
+        setBadge.style.background = 'rgba(52, 211, 153, 0.16)';
+        setBadge.style.color = '#6EE7B7';
+      } else if (hasId) {
+        setBadge.textContent = 'Client ID sačuvan';
+        setBadge.style.background = 'rgba(45, 212, 191, 0.16)';
+        setBadge.style.color = '#5EEAD4';
+      } else {
+        setBadge.textContent = 'Nije podešeno';
+        setBadge.style.background = 'rgba(148, 163, 184, 0.16)';
+        setBadge.style.color = '#CBD5E1';
+      }
+    }
+
+    if (setSub) {
+      setSub.textContent = lastStr || (hasId
+        ? 'OAuth Client ID je podešen · Samo čitanje (read-only)'
+        : 'Direktno čitanje smena za 2027. bez servera i bez plaćanja');
+    }
+
+    if (lastSyncLbl) {
+      lastSyncLbl.textContent = lastStr
+        ? `Samo čitanje · ${lastStr}`
+        : 'Samo čitanje (read-only) · token u radnoj memoriji';
+    }
+  }
+
+  function openGcalSheet() {
+    hideGcalError();
+    hideGcalProgress();
+    syncGoogleClientIdInputs();
+    updateGcalStatusUI();
+    document.getElementById('gcal-year-select').value = String(gcalSync.year || 2027);
+    if (hasValidGcalToken() && gcalSync.calendars.length > 0) {
+      document.getElementById('gcal-connect-box').style.display = 'none';
+      document.getElementById('gcal-connected-area').style.display = 'block';
+    } else {
+      document.getElementById('gcal-connect-box').style.display = 'block';
+      document.getElementById('gcal-connected-area').style.display = 'none';
+    }
+    document.getElementById('gcal-sheet-backdrop').classList.add('open');
+  }
+
+  async function connectAndLoadGoogleCalendar(forceNewAuth = false) {
+    hideGcalError();
+
+    // Auto-save Client ID if user typed it right into the field without clicking "Sačuvaj"
+    const inputVal = document.getElementById('gcal-client-id-input').value.trim();
+    if (inputVal && inputVal !== getStoredGoogleClientId()) {
+      if (!saveGoogleClientId(inputVal)) return;
+    }
+
+    const clientId = getStoredGoogleClientId();
+    if (!isValidGoogleClientId(clientId)) {
+      showGcalError('Prvo unesi i sačuvaj svoj Google OAuth Web Client ID (...apps.googleusercontent.com).');
+      return;
+    }
+
+    const connectBtn = document.getElementById('btn-gcal-connect');
+    const refreshBtn = document.getElementById('btn-gcal-refresh');
+    if (connectBtn) connectBtn.disabled = true;
+    if (refreshBtn) refreshBtn.disabled = true;
+
+    try {
+      showGcalProgress('Povezivanje sa Google nalogom (OAuth 2.0, samo čitanje)...');
+      await requestGcalAccessToken(forceNewAuth ? 'consent' : '');
+
+      showGcalProgress('Pretraga kalendara sa rasporedom smena...');
+      const calendars = await fetchAllGoogleCalendars();
+      if (calendars.length === 0) {
+        throw new Error('Na Google nalogu nije pronađen nijedan dostupan kalendar.');
+      }
+
+      // Rank calendars automatically to find the shift schedule calendar
+      const ranked = calendars
+        .map(c => ({ cal: c, score: scoreCalendarForShifts(c) }))
+        .sort((a, b) => b.score - a.score);
+
+      gcalSync.calendars = ranked.map(r => r.cal);
+      const best = ranked[0];
+      gcalSync.selectedCalendarId = best.cal.id;
+
+      const sel = document.getElementById('gcal-calendar-select');
+      sel.innerHTML = gcalSync.calendars.map(c => {
+        const label = `${c.summaryOverride || c.summary || c.id}${c.primary ? ' (Glavni)' : ''}`;
+        return `<option value="${escapeHtml(c.id)}" ${c.id === gcalSync.selectedCalendarId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+      }).join('');
+
+      const bestName = best.cal.summaryOverride || best.cal.summary || best.cal.id;
+      const hintEl = document.getElementById('gcal-calendar-hint');
+      if (best.score >= 35) {
+        hintEl.textContent = `Automatski pronađen kalendar smena: „${bestName}“`;
+      } else {
+        hintEl.textContent = `Izabran kalendar „${bestName}“ (možeš izabrati drugi iz liste iznad)`;
+      }
+
+      document.getElementById('gcal-connect-box').style.display = 'none';
+      document.getElementById('gcal-connected-area').style.display = 'block';
+      updateGcalStatusUI();
+
+      await fetchAndRenderSelectedGoogleCalendar();
+    } catch (err) {
+      hideGcalProgress();
+      showGcalError(err && err.message ? err.message : 'Greška pri povezivanju sa Google Kalendarom.');
+      if (!hasValidGcalToken()) {
+        document.getElementById('gcal-connect-box').style.display = 'block';
+        document.getElementById('gcal-connected-area').style.display = 'none';
+      }
+      updateGcalStatusUI();
+    } finally {
+      if (connectBtn) connectBtn.disabled = false;
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+
+  async function fetchAndRenderSelectedGoogleCalendar() {
+    hideGcalError();
+    const calId = document.getElementById('gcal-calendar-select').value || gcalSync.selectedCalendarId;
+    const year = Number(document.getElementById('gcal-year-select').value) || 2027;
+    gcalSync.selectedCalendarId = calId;
+    gcalSync.year = year;
+
+    const calObj = gcalSync.calendars.find(c => c.id === calId);
+    const calName = calObj ? (calObj.summaryOverride || calObj.summary || calObj.id) : calId;
+
+    const refreshBtn = document.getElementById('btn-gcal-refresh');
+    if (refreshBtn) refreshBtn.disabled = true;
+
+    try {
+      showGcalProgress(`Preuzimam sve događaje za ${year}. (uključujući RRULE ponavljanja i izuzetke)...`);
+      const items = await fetchGoogleCalendarEventsForYear(calId, year);
+      gcalSync.items = items;
+      gcalSync.recurringCount = items.filter(it => it.isRecurring).length;
+
+      state.settings.googleCalendarId = calId;
+      state.settings.googleCalendarName = calName;
+      saveState();
+
+      hideGcalProgress();
+      document.getElementById('gcal-preview-area').style.display = 'block';
+      renderGcalPreview();
+      updateGcalStatusUI();
+    } catch (err) {
+      hideGcalProgress();
+      showGcalError(err && err.message ? err.message : 'Greška pri preuzimanju događaja iz Google Kalendara.');
+      if (!hasValidGcalToken()) {
+        document.getElementById('gcal-connect-box').style.display = 'block';
+        document.getElementById('gcal-connected-area').style.display = 'none';
+      }
+      updateGcalStatusUI();
+    } finally {
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+
+  function evaluateGcalRow(item) {
+    const shiftId = item.manualShiftId !== undefined ? item.manualShiftId : item.autoShiftId;
+    const existing = state.entries[item.dateKey];
+    let status = 'new';
+    let defaultInclude = true;
+
+    if (!shiftId) {
+      status = 'unknown';
+      defaultInclude = false;
+    } else if (existing && existing.shiftId) {
+      if (existing.shiftId === shiftId) {
+        status = 'dup';
+        defaultInclude = false;
+      } else {
+        status = 'conflict';
+        defaultInclude = gcalSync.conflictMode === 'update';
+      }
+    }
+
+    const included = status === 'dup'
+      ? false
+      : (item.manualInclude !== undefined ? (item.manualInclude && Boolean(shiftId)) : defaultInclude);
+
+    return { shiftId, status, included, existing };
+  }
+
+  function renderGcalPreview() {
+    let cntReady = 0, cntDup = 0, cntUnk = 0;
+    const evaluated = gcalSync.items.map(item => {
+      const ev = evaluateGcalRow(item);
+      if (ev.included) cntReady++;
+      else if (ev.status === 'unknown') cntUnk++;
+      else cntDup++;
+      return { item, ...ev };
+    });
+
+    document.getElementById('gcal-cnt-ready').textContent = cntReady;
+    document.getElementById('gcal-cnt-dup').textContent = cntDup;
+    document.getElementById('gcal-cnt-unk').textContent = cntUnk;
+
+    const rruleEl = document.getElementById('gcal-rrule-summary');
+    rruleEl.textContent = gcalSync.recurringCount > 0
+      ? `RRULE: ${gcalSync.recurringCount} ponavljajućih`
+      : `Ukupno: ${gcalSync.items.length}`;
+
+    const confirmBtn = document.getElementById('btn-gcal-confirm');
+    const word = cntReady === 1 ? 'smenu' : 'smena';
+    confirmBtn.textContent = cntReady > 0
+      ? `Uvezi ${cntReady} ${word} za ${gcalSync.year}.`
+      : `Nema novih smena za uvoz (${gcalSync.year}.)`;
+    confirmBtn.disabled = cntReady === 0;
+    confirmBtn.style.opacity = cntReady === 0 ? '0.5' : '1';
+
+    const listEl = document.getElementById('gcal-preview-list');
+    if (evaluated.length === 0) {
+      listEl.innerHTML = `<div class="sm-empty" style="padding:12px">Nema pronađenih događaja za ${gcalSync.year}. godinu u ovom kalendaru.</div>`;
+      return;
+    }
+
+    const shiftOpts = selectedId => {
+      let opts = `<option value="" ${!selectedId ? 'selected' : ''}>Preskoči</option>`;
+      opts += state.shifts.map(s =>
+        `<option value="${escapeHtml(s.id)}" ${selectedId === s.id ? 'selected' : ''}>${escapeHtml(s.code)} · ${escapeHtml(s.name.split(' ')[0])}</option>`
+      ).join('');
+      return opts;
+    };
+
+    listEl.innerHTML = evaluated.slice(0, 150).map(row => {
+      const dt = fromKey(row.item.dateKey);
+      const dateLbl = `${dt.getDate()}. ${SR_MONTHS_SHORT[dt.getMonth()]} ${dt.getFullYear()}.`;
+      let tagHtml = '<span class="sm-tag-mini new">Novo</span>';
+      if (row.status === 'dup') tagHtml = '<span class="sm-tag-mini dup">Duplikat</span>';
+      else if (row.status === 'conflict') {
+        const exS = row.existing ? getShift(row.existing.shiftId) : null;
+        tagHtml = `<span class="sm-tag-mini conflict">${gcalSync.conflictMode === 'update' ? 'Izmena' : 'Postoji'}${exS ? ` (${escapeHtml(exS.code)})` : ''}</span>`;
+      } else if (row.status === 'unknown') {
+        tagHtml = '<span class="sm-tag-mini unknown">Neprepoznato</span>';
+      }
+
+      return `
+        <div class="sm-import-row ${row.status === 'dup' ? 'is-dup' : ''}">
+          <div class="sm-import-row-left">
+            <input type="checkbox" class="sm-import-check" data-gcal-chk="${row.item.uid}"
+              ${row.included ? 'checked' : ''} ${row.status === 'dup' || !row.shiftId ? 'disabled' : ''}
+              aria-label="Uključi ${escapeHtml(dateLbl)}" />
+            <div style="min-width:0">
+              <div class="sm-import-title">${escapeHtml(row.item.title)}</div>
+              <div class="sm-import-meta">
+                <span>${dateLbl}</span>
+                ${row.item.timeLabel ? `<span>· ${escapeHtml(row.item.timeLabel)}</span>` : ''}
+                ${tagHtml}
+                ${row.item.isRecurring ? '<span class="sm-tag-mini rrule">RRULE</span>' : ''}
+              </div>
+            </div>
+          </div>
+          <select class="sm-import-select" data-gcal-sel="${row.item.uid}" aria-label="Smena za ${escapeHtml(dateLbl)}">
+            ${shiftOpts(row.shiftId)}
+          </select>
+        </div>
+      `;
+    }).join('') + (evaluated.length > 150
+      ? `<div class="sm-empty" style="padding:8px;font-size:12px">Prikazano prvih 150 od ukupno ${evaluated.length} događaja za ${gcalSync.year}. (svi izabrani će biti uvezeni).</div>`
+      : '');
+
+    listEl.querySelectorAll('[data-gcal-chk]').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const it = gcalSync.items.find(x => x.uid === chk.dataset.gcalChk);
+        if (it) {
+          it.manualInclude = chk.checked;
+          renderGcalPreview();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-gcal-sel]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const it = gcalSync.items.find(x => x.uid === sel.dataset.gcalSel);
+        if (it) {
+          it.manualShiftId = sel.value || null;
+          it.manualInclude = Boolean(sel.value);
+          renderGcalPreview();
+        }
+      });
+    });
+  }
+
+  function confirmGcalImport() {
+    const toImport = [];
+    let skippedCount = 0;
+
+    for (const item of gcalSync.items) {
+      const ev = evaluateGcalRow(item);
+      if (ev.included && ev.shiftId) {
+        toImport.push({ item, shiftId: ev.shiftId });
+      } else {
+        skippedCount++;
+      }
+    }
+
+    if (toImport.length === 0) {
+      showSnackbar('Nema novih smena za uvoz');
+      return;
+    }
+
+    pushUndo();
+    createAutoBackup(`Pre uvoza iz Google Kalendara (${gcalSync.year}.)`);
+
+    for (const { item, shiftId } of toImport) {
+      const shiftNameNorm = normalizeTextSr(getShift(shiftId)?.name || '');
+      const noteText = item.note || (item.title && normalizeTextSr(item.title) !== shiftNameNorm ? item.title : '');
+      state.entries[item.dateKey] = {
+        shiftId,
+        overtime: item.overtime || 0,
+        note: noteText.slice(0, 90)
+      };
+    }
+
+    state.settings.lastGcalSyncAt = new Date().toISOString();
+    saveState();
+
+    const firstDt = fromKey(toImport[0].item.dateKey);
+    ui.viewYear = firstDt.getFullYear();
+    ui.viewMonth = firstDt.getMonth();
+    closeSheets();
+    renderAll();
+    updateGcalStatusUI();
+
+    const word = toImport.length === 1 ? 'smena' : 'smena';
+    showSnackbar(
+      `Uvezeno ${toImport.length} ${word} za ${gcalSync.year}.${skippedCount > 0 ? ` (preskočeno ${skippedCount})` : ''}`,
+      true
+    );
+  }
+
   // Event Wiring
   function init() {
     // If localStorage was cleared by the browser, attempt seamless recovery from IndexedDB mirror; otherwise persist initial state
@@ -2214,6 +2944,7 @@
 
     ensureDailyAutoBackup();
     registerPWA();
+    updateGcalStatusUI();
 
     // Bottom Navigation
     document.querySelectorAll('.sm-nav-item').forEach(btn => {
@@ -2287,6 +3018,38 @@
     document.getElementById('btn-quick-leave').addEventListener('click', () => switchTab('leave'));
     document.getElementById('btn-open-cal-import').addEventListener('click', openCalImportSheet);
     document.getElementById('btn-settings-cal-import').addEventListener('click', openCalImportSheet);
+
+    // Google Calendar OAuth 2.0 events
+    document.getElementById('btn-open-gcal-sync').addEventListener('click', openGcalSheet);
+    document.getElementById('btn-settings-gcal-sync').addEventListener('click', () => {
+      const val = document.getElementById('set-gcal-client-id').value.trim();
+      if (val && val !== getStoredGoogleClientId()) saveGoogleClientId(val);
+      openGcalSheet();
+    });
+    document.getElementById('btn-save-gcal-client-id').addEventListener('click', () => {
+      saveGoogleClientId(document.getElementById('set-gcal-client-id').value);
+    });
+    document.getElementById('btn-gcal-save-id').addEventListener('click', () => {
+      saveGoogleClientId(document.getElementById('gcal-client-id-input').value);
+    });
+    document.getElementById('btn-gcal-connect').addEventListener('click', () => connectAndLoadGoogleCalendar(false));
+    document.getElementById('btn-gcal-disconnect').addEventListener('click', revokeGcalAccessToken);
+    document.getElementById('btn-gcal-refresh').addEventListener('click', () => {
+      if (hasValidGcalToken()) fetchAndRenderSelectedGoogleCalendar();
+      else connectAndLoadGoogleCalendar(false);
+    });
+    document.getElementById('gcal-calendar-select').addEventListener('change', () => {
+      if (hasValidGcalToken()) fetchAndRenderSelectedGoogleCalendar();
+    });
+    document.getElementById('gcal-year-select').addEventListener('change', () => {
+      if (hasValidGcalToken()) fetchAndRenderSelectedGoogleCalendar();
+    });
+    document.getElementById('gcal-conflict-mode').addEventListener('change', e => {
+      gcalSync.conflictMode = e.target.value;
+      gcalSync.items.forEach(it => { it.manualInclude = undefined; });
+      renderGcalPreview();
+    });
+    document.getElementById('btn-gcal-confirm').addEventListener('click', confirmGcalImport);
 
     // Calendar Import (.ICS / .CSV) Sheet events
     const calFileIn = document.getElementById('cal-import-file-input');
