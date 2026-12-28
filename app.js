@@ -1644,49 +1644,46 @@
   }
 
   function detectShiftFromEvent(title, note, startTime) {
-    const combinedRaw = `${title || ''} ${note || ''}`.trim();
     const normTitle = normalizeTextSr(title);
-    const normAll = normalizeTextSr(combinedRaw);
+    const normTitleNoParens = normTitle.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+    const normNote = normalizeTextSr(note);
+    const normAll = `${normTitleNoParens} ${normNote}`.trim();
 
-    // 1. Direct match against user's configured shift codes and names (longest code/name first)
+    // 1. Direct match against user's configured shift names and exact codes (longest name first)
     const sortedShifts = [...state.shifts].sort((a, b) => b.name.length - a.name.length);
     for (const s of sortedShifts) {
       const sName = normalizeTextSr(s.name);
       const sCode = normalizeTextSr(s.code);
-      if (sName && (normTitle === sName || normTitle.includes(sName))) {
+      if (sName && (normTitleNoParens === sName || normTitleNoParens.includes(sName))) {
         return s.id;
       }
-      if (sCode && normTitle === sCode) {
+      if (sCode && normTitleNoParens === sCode) {
         return s.id;
       }
     }
 
-    // 2. Serbian & international keyword recognition (order matters: leave/sick/free -> III -> II -> I)
+    // 2. Explicit leave / sick / day-off keywords
     if (/\b(godisnji|odmor|go|vacation|annual leave|pto|leave)\b/.test(normAll)) return 'odmor';
     if (/\b(bolovanje|bol|bolestan|lekar|sick|odsustvo)\b/.test(normAll)) return 'bolovanje';
     if (/\b(slobodan|slobodno|sl|neradni|day off|off|free|odmaram)\b/.test(normAll)) return 'slobodan';
 
-    // Check III / Treća / Noćna before II and I
-    if (/\b(treca|nocna|noc|3\.?\s*smena|smena\s*3|s3|iii|night|3\.?)\b/.test(normTitle) ||
-        /\b(treca|nocna|3\.?\s*smena|smena\s*3|night)\b/.test(normAll)) {
-      return 'treca';
-    }
-    if (/\b(druga|popodnevna|popodne|poslepodne|2\.?\s*smena|smena\s*2|s2|ii|afternoon|evening|2\.?)\b/.test(normTitle) ||
-        /\b(druga|popodnevna|popodne|2\.?\s*smena|smena\s*2|afternoon)\b/.test(normAll)) {
-      return 'druga';
-    }
-    if (/\b(prva|jutarnja|jutro|prepodne|1\.?\s*smena|smena\s*1|s1|i|morning|1\.?)\b/.test(normTitle) ||
-        /\b(prva|jutarnja|prepodne|1\.?\s*smena|smena\s*1|morning)\b/.test(normAll)) {
-      return 'prva';
-    }
+    // 3. Explicit numbered & named shifts in title (checked BEFORE any bare digit or description)
+    if (/\b(1\.?\s*smena|smena\s*1|prva|jutarnja|jutro|prepodne|s1|morning)\b/.test(normTitleNoParens)) return 'prva';
+    if (/\b(2\.?\s*smena|smena\s*2|druga|popodnevna|popodne|poslepodne|s2|afternoon|evening)\b/.test(normTitleNoParens)) return 'druga';
+    if (/\b(3\.?\s*smena|smena\s*3|treca|nocna|noc|s3|night)\b/.test(normTitleNoParens)) return 'treca';
 
-    // Short single-letter shift markers (only when exact title)
-    if (normTitle === 'n') return 'treca';
-    if (normTitle === 'p') return 'druga';
-    if (normTitle === 'j' || normTitle === 'd') return 'prva';
+    // 4. Explicit shift phrases in description/note (e.g. "1. dan prve smene")
+    if (/\b(1\.?\s*smena|smena\s*1|prva|prve\s+smene|jutarnja|morning)\b/.test(normNote)) return 'prva';
+    if (/\b(2\.?\s*smena|smena\s*2|druga|druge\s+smene|popodnevna|popodne|afternoon)\b/.test(normNote)) return 'druga';
+    if (/\b(3\.?\s*smena|smena\s*3|treca|trece\s+smene|nocna|night)\b/.test(normNote)) return 'treca';
 
-    // 3. Fallback by event start time (only if title looks work/shift-related or has explicit start time)
-    const timeStr = startTime || extractTimeFromText(combinedRaw);
+    // 5. Roman numerals & standalone bare digits/letters (ONLY on parenthesized-stripped title)
+    if (/\biii\b/.test(normTitleNoParens) || /^3\.?$/.test(normTitleNoParens) || normTitleNoParens === 'n') return 'treca';
+    if (/\bii\b/.test(normTitleNoParens) || /^2\.?$/.test(normTitleNoParens) || normTitleNoParens === 'p') return 'druga';
+    if (/\bi\b/.test(normTitleNoParens) || /^1\.?$/.test(normTitleNoParens) || normTitleNoParens === 'j' || normTitleNoParens === 'd') return 'prva';
+
+    // 6. Fallback by event start time (only when explicit HH:MM time is present)
+    const timeStr = startTime || extractTimeFromText(`${title || ''} ${note || ''}`);
     if (timeStr) {
       const hour = Number(timeStr.split(':')[0]);
       if (Number.isFinite(hour)) {
