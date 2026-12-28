@@ -283,6 +283,28 @@
     return Math.round((diff / 60) * 10) / 10;
   }
 
+  function calcNightHours(start, end) {
+    if (!start || !end) return 0;
+    const [sh, sm] = start.split(':').map(Number);
+    const [eh, em] = end.split(':').map(Number);
+    const sMin = sh * 60 + sm;
+    let eMin = eh * 60 + em;
+    if (eMin <= sMin) eMin += 24 * 60;
+    // Standard night window 22:00–06:00 across day boundaries
+    const windows = [
+      [0, 360],
+      [1320, 1800],
+      [2760, 3240]
+    ];
+    let overlap = 0;
+    for (const [ws, we] of windows) {
+      const a = Math.max(sMin, ws);
+      const b = Math.min(eMin, we);
+      if (b > a) overlap += (b - a);
+    }
+    return Math.round((overlap / 60) * 10) / 10;
+  }
+
   // Generate realistic preloaded Serbian demo data around today's date
   function buildDemoState() {
     const today = getTodayDate();
@@ -358,9 +380,10 @@
       },
       settings: {
         showHolidays: true,
-        hourlyRate: 620, // RSD po satu (realistična neto satnica u Srbiji)
         wideMode: false
-      }
+      },
+      salaryConfig: createDefaultSalaryConfig(),
+      salaryMonths: {}
     };
   }
 
@@ -433,6 +456,7 @@
     });
     if (tabName === 'leave') renderLeaveTab();
     if (tabName === 'stats') renderStatsTab();
+    if (tabName === 'salary') renderSalaryTab();
     if (tabName === 'settings') renderSettingsTab();
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
@@ -1039,11 +1063,14 @@
   // Statistics Tab
   function calcMonthStats(year, month) {
     const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+    let regularHours = 0;
     let totalHours = 0;
     let workDays = 0;
     let nightHours = 0;
     let overtimeHours = 0;
     let holidayHours = 0;
+    let holidayDays = 0;
+    const holidayWorkedList = [];
     const perShift = {};
     state.shifts.forEach(s => { perShift[s.id] = { days: 0, hours: 0 }; });
 
@@ -1054,21 +1081,27 @@
       overtimeHours += ot;
 
       if (shift) {
+        if (!perShift[shift.id]) perShift[shift.id] = { days: 0, hours: 0 };
         perShift[shift.id].days += 1;
         perShift[shift.id].hours += shift.hours;
         if (shift.isWork) {
           workDays++;
+          regularHours += shift.hours;
           totalHours += shift.hours;
           nightHours += shift.nightHours || 0;
-          if (getHolidayName(key)) {
+          const holName = getHolidayName(key);
+          if (holName) {
+            holidayDays++;
             holidayHours += shift.hours;
+            holidayWorkedList.push({ dateKey: key, holidayName: holName, shiftCode: shift.code, hours: shift.hours });
           }
         }
       }
       totalHours += ot;
     }
 
-    return { totalHours, workDays, nightHours, overtimeHours, holidayHours, perShift };
+    holidayWorkedList.sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+    return { regularHours, totalHours, workDays, nightHours, overtimeHours, holidayHours, holidayDays, holidayWorkedList, perShift };
   }
 
   function renderStatsTab() {
@@ -1128,22 +1161,740 @@
       });
     });
 
-    // Salary estimator (Serbian labor law supplements: +26% night, +26% overtime, +110% holiday)
-    const rateInput = document.getElementById('stats-hourly-rate');
-    if (document.activeElement !== rateInput) {
-      rateInput.value = state.settings.hourlyRate;
+    // Live summary synced with Kalkulator mesečne plate (zero invented rates)
+    const calc = computeMonthlySalary(ui.viewYear, ui.viewMonth);
+    const totalEl = document.getElementById('stats-est-total');
+    const bdEl = document.getElementById('stats-est-breakdown');
+    if (calc.hasRateConfigured) {
+      totalEl.textContent = formatMoney(calc.estimatedNet, calc.currency);
+      bdEl.textContent = `Redovni ${calc.stats.regularHours}h · Noćni ${calc.stats.nightHours}h · Prekovr. ${calc.stats.overtimeHours}h · Praznik ${calc.stats.holidayHours}h`;
+    } else {
+      totalEl.textContent = 'Podesi u tabu Plata';
+      bdEl.textContent = 'Unesi svoju satnicu ili osnovnu zaradu i procente uvećanja u kalkulatoru plate.';
     }
-    const rate = Number(state.settings.hourlyRate) || 0;
-    const basePay = (stats.totalHours - stats.overtimeHours) * rate;
-    const nightBonus = stats.nightHours * rate * 0.26;
-    const otPay = stats.overtimeHours * rate * 1.26;
-    const holidayBonus = stats.holidayHours * rate * 1.10;
-    const totalPay = Math.round(basePay + nightBonus + otPay + holidayBonus);
+  }
 
-    document.getElementById('stats-est-total').textContent = `${totalPay.toLocaleString('sr-RS')} RSD`;
-    document.getElementById('stats-est-breakdown').textContent =
-      `Osnova ${Math.round(basePay).toLocaleString('sr-RS')} · Noćni +${Math.round(nightBonus).toLocaleString('sr-RS')} · Prekovr. +${Math.round(otPay).toLocaleString('sr-RS')}` +
-      (holidayBonus > 0 ? ` · Praznik +${Math.round(holidayBonus).toLocaleString('sr-RS')}` : '');
+  // =========================================================================
+  // Kalkulator mesečne plate (100% Configurable, Zero Invented Coefficients)
+  // =========================================================================
+  function createDefaultSalaryConfig() {
+    return {
+      basis: 'hourly',          // 'hourly' | 'monthly'
+      grossNet: 'net',          // 'net' | 'gross'
+      currency: 'RSD',          // 'RSD' | 'EUR'
+      hourlyRate: null,
+      baseMonthly: null,
+      monthlyFundHours: null,
+      taxPct: null,
+      nightPct: null,
+      overtimePct: null,
+      holidayPct: null,
+      mealAmount: null,
+      mealMode: 'monthly',      // 'monthly' | 'daily'
+      transportAmount: null
+    };
+  }
+
+  function ensureSalaryState() {
+    if (!state.salaryConfig || typeof state.salaryConfig !== 'object') {
+      state.salaryConfig = createDefaultSalaryConfig();
+    } else {
+      state.salaryConfig = { ...createDefaultSalaryConfig(), ...state.salaryConfig };
+    }
+    if (!state.salaryMonths || typeof state.salaryMonths !== 'object') {
+      state.salaryMonths = {};
+    }
+  }
+
+  function getMonthKey(year, month) {
+    return `${year}-${String(month + 1).padStart(2, '0')}`;
+  }
+
+  function getSalaryMonthData(year, month) {
+    ensureSalaryState();
+    const mk = getMonthKey(year, month);
+    const raw = state.salaryMonths[mk];
+    if (!raw || typeof raw !== 'object') {
+      return { bonus: null, extras: [], deductions: [] };
+    }
+    return {
+      bonus: raw.bonus === null || raw.bonus === undefined || raw.bonus === '' ? null : Number(raw.bonus),
+      extras: Array.isArray(raw.extras) ? raw.extras : [],
+      deductions: Array.isArray(raw.deductions) ? raw.deductions : []
+    };
+  }
+
+  function setSalaryMonthData(year, month, updater) {
+    ensureSalaryState();
+    const mk = getMonthKey(year, month);
+    const curr = getSalaryMonthData(year, month);
+    const next = updater(curr);
+    state.salaryMonths[mk] = next;
+    saveState();
+  }
+
+  function countMonthWeekdays(year, month) {
+    const days = new Date(year, month + 1, 0).getDate();
+    let count = 0;
+    for (let d = 1; d <= days; d++) {
+      const dow = new Date(year, month, d).getDay();
+      if (dow !== 0 && dow !== 6) count++;
+    }
+    return count;
+  }
+
+  function parseOptionalNumber(rawVal) {
+    const str = String(rawVal ?? '').trim();
+    if (str === '') return null;
+    const n = Number(str);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+
+  function formatMoney(amount, currency = 'RSD') {
+    const val = Math.round((Number(amount) || 0) * 100) / 100;
+    const opts = currency === 'EUR'
+      ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+      : { maximumFractionDigits: 0 };
+    return `${val.toLocaleString('sr-RS', opts)} ${currency}`;
+  }
+
+  function formatRate(amount, currency = 'RSD') {
+    const val = Math.round((Number(amount) || 0) * 100) / 100;
+    return `${val.toLocaleString('sr-RS', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ${currency}/h`;
+  }
+
+  function computeMonthlySalary(year, month) {
+    ensureSalaryState();
+    const cfg = state.salaryConfig;
+    const md = getSalaryMonthData(year, month);
+    const stats = calcMonthStats(year, month);
+    const currency = cfg.currency || 'RSD';
+
+    const autoFundHours = countMonthWeekdays(year, month) * 8;
+    const fundHours = (cfg.monthlyFundHours && cfg.monthlyFundHours > 0) ? cfg.monthlyFundHours : autoFundHours;
+
+    let effectiveRate = 0;
+    let hasRateConfigured = false;
+    if (cfg.basis === 'monthly') {
+      const baseM = Number(cfg.baseMonthly) || 0;
+      hasRateConfigured = baseM > 0;
+      effectiveRate = fundHours > 0 ? baseM / fundHours : 0;
+    } else {
+      effectiveRate = Number(cfg.hourlyRate) || 0;
+      hasRateConfigured = effectiveRate > 0;
+    }
+
+    const nightPct = Number(cfg.nightPct) || 0;
+    const overtimePct = Number(cfg.overtimePct) || 0;
+    const holidayPct = Number(cfg.holidayPct) || 0;
+    const taxPct = cfg.grossNet === 'gross' ? Math.min(99, Math.max(0, Number(cfg.taxPct) || 0)) : 0;
+
+    const regularPay = stats.regularHours * effectiveRate;
+    const nightPay = stats.nightHours * effectiveRate * (nightPct / 100);
+    const overtimeBasePay = stats.overtimeHours * effectiveRate;
+    const overtimeSuppPay = stats.overtimeHours * effectiveRate * (overtimePct / 100);
+    const overtimeTotalPay = overtimeBasePay + overtimeSuppPay;
+    const holidayPay = stats.holidayHours * effectiveRate * (holidayPct / 100);
+
+    const mealUnit = Number(cfg.mealAmount) || 0;
+    const mealPay = cfg.mealMode === 'daily'
+      ? mealUnit * stats.workDays
+      : (stats.workDays > 0 ? mealUnit : 0);
+    const transportPay = stats.workDays > 0 ? (Number(cfg.transportAmount) || 0) : 0;
+    const bonusPay = Number(md.bonus) || 0;
+    const extrasList = md.extras.filter(x => Number(x.amount) > 0);
+    const extrasTotal = extrasList.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
+
+    const deductionsList = md.deductions.filter(x => Number(x.amount) > 0);
+    const deductionsTotal = deductionsList.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
+
+    const subtotal = regularPay + nightPay + overtimeTotalPay + holidayPay + mealPay + transportPay + bonusPay + extrasTotal;
+    const taxAmount = cfg.grossNet === 'gross' ? subtotal * (taxPct / 100) : 0;
+    const grossTotal = cfg.grossNet === 'gross' ? subtotal : null;
+    const estimatedNet = Math.max(0, subtotal - taxAmount - deductionsTotal);
+
+    return {
+      year,
+      month,
+      currency,
+      cfg,
+      md,
+      stats,
+      autoFundHours,
+      fundHours,
+      effectiveRate,
+      hasRateConfigured,
+      nightPct,
+      overtimePct,
+      holidayPct,
+      taxPct,
+      regularPay,
+      nightPay,
+      overtimeBasePay,
+      overtimeSuppPay,
+      overtimeTotalPay,
+      holidayPay,
+      mealPay,
+      transportPay,
+      bonusPay,
+      extrasList,
+      extrasTotal,
+      deductionsList,
+      deductionsTotal,
+      subtotal,
+      taxAmount,
+      grossTotal,
+      estimatedNet
+    };
+  }
+
+  function syncSalaryInputs(calc) {
+    const cfg = calc.cfg;
+    const md = calc.md;
+
+    document.querySelectorAll('[data-sal-basis]').forEach(b => {
+      b.classList.toggle('active', b.dataset.salBasis === cfg.basis);
+    });
+    document.querySelectorAll('[data-sal-gn]').forEach(b => {
+      b.classList.toggle('active', b.dataset.salGn === cfg.grossNet);
+    });
+
+    document.getElementById('sal-hourly-wrap').style.display = cfg.basis === 'hourly' ? 'block' : 'none';
+    document.getElementById('sal-monthly-wrap').style.display = cfg.basis === 'monthly' ? 'block' : 'none';
+    document.getElementById('sal-tax-wrap').style.display = cfg.grossNet === 'gross' ? 'block' : 'none';
+
+    const gnLabel = cfg.grossNet === 'gross' ? 'Bruto' : 'Neto';
+    document.getElementById('sal-hourly-label').textContent = `${gnLabel} satnica (${calc.currency})`;
+    document.getElementById('sal-monthly-label').textContent = `Osnovna ${gnLabel.toLowerCase()} zarada (${calc.currency})`;
+
+    const setValIfNotFocused = (id, val) => {
+      const el = document.getElementById(id);
+      if (!el || document.activeElement === el) return;
+      el.value = val === null || val === undefined ? '' : String(val);
+    };
+
+    setValIfNotFocused('sal-hourly-rate', cfg.hourlyRate);
+    setValIfNotFocused('sal-base-monthly', cfg.baseMonthly);
+    setValIfNotFocused('sal-month-fund', cfg.monthlyFundHours);
+    document.getElementById('sal-month-fund').placeholder = `Auto (${calc.autoFundHours} h)`;
+    setValIfNotFocused('sal-tax-pct', cfg.taxPct);
+    setValIfNotFocused('sal-night-pct', cfg.nightPct);
+    setValIfNotFocused('sal-ot-pct', cfg.overtimePct);
+    setValIfNotFocused('sal-hol-pct', cfg.holidayPct);
+    setValIfNotFocused('sal-meal-amount', cfg.mealAmount);
+    setValIfNotFocused('sal-transport', cfg.transportAmount);
+    setValIfNotFocused('sal-month-bonus', md.bonus);
+
+    document.getElementById('sal-currency').value = calc.currency;
+    document.getElementById('sal-meal-mode').value = cfg.mealMode || 'monthly';
+
+    const hintEl = document.getElementById('sal-derived-hourly-hint');
+    if (cfg.basis === 'monthly') {
+      hintEl.textContent = calc.effectiveRate > 0
+        ? `Izračunata satnica za ${SR_MONTHS[calc.month]}: ${formatRate(calc.effectiveRate, calc.currency)} (fond ${calc.fundHours} h)`
+        : `Automatski fond radnih sati za ${SR_MONTHS[calc.month]} ${calc.year}. iznosi ${calc.autoFundHours} h.`;
+    }
+  }
+
+  function renderSalaryTab() {
+    ensureSalaryState();
+    const year = ui.viewYear;
+    const month = ui.viewMonth;
+    const calc = computeMonthlySalary(year, month);
+    syncSalaryInputs(calc);
+
+    document.getElementById('sal-month-title').textContent = `${SR_MONTHS[month]} ${year}`;
+    document.getElementById('sal-mode-badge').textContent =
+      `Procena · ${calc.cfg.grossNet === 'gross' ? 'Iz bruta' : 'Neto'}`;
+
+    document.getElementById('sal-net-total').textContent = formatMoney(calc.estimatedNet, calc.currency);
+
+    // Previous month comparison delta
+    const prevDate = new Date(year, month - 1, 1);
+    const prevCalc = computeMonthlySalary(prevDate.getFullYear(), prevDate.getMonth());
+    const chips = [];
+    if (calc.grossTotal !== null) {
+      chips.push(`<span class="sm-salary-chip">Procenjeni bruto: <strong>${escapeHtml(formatMoney(calc.grossTotal, calc.currency))}</strong></span>`);
+    }
+    if (calc.effectiveRate > 0) {
+      chips.push(`<span class="sm-salary-chip">Satnica: <strong>${escapeHtml(formatRate(calc.effectiveRate, calc.currency))}</strong></span>`);
+    }
+    if (prevCalc.estimatedNet > 0 && calc.estimatedNet > 0) {
+      const diff = calc.estimatedNet - prevCalc.estimatedNet;
+      const pct = Math.round((diff / prevCalc.estimatedNet) * 100);
+      const cls = diff >= 0 ? 'sm-delta-pos' : 'sm-delta-neg';
+      const sign = diff >= 0 ? '+' : '';
+      chips.push(`<span class="sm-salary-chip">Vs ${SR_MONTHS_SHORT[prevDate.getMonth()]}: <span class="${cls}">${sign}${escapeHtml(formatMoney(diff, calc.currency))} (${sign}${pct}%)</span></span>`);
+    }
+    if (!calc.hasRateConfigured) {
+      chips.push(`<span class="sm-salary-chip" style="color:#FDE68A">Unesi satnicu ili osnovnu zaradu ispod</span>`);
+    }
+    document.getElementById('sal-hero-chips').innerHTML = chips.join('');
+
+    // Calendar hours card
+    const s = calc.stats;
+    document.getElementById('sal-shifts-summary').textContent =
+      `${s.workDays} radnih dana · ukupno ${s.totalHours} h u kalendaru`;
+    document.getElementById('sal-reg-hours').textContent = `${s.regularHours} h`;
+    document.getElementById('sal-night-hours').textContent = `${s.nightHours} h`;
+    document.getElementById('sal-ot-hours').textContent = `+${s.overtimeHours} h`;
+    document.getElementById('sal-hol-hours').textContent = `${s.holidayHours} h`;
+
+    const holListEl = document.getElementById('sal-hol-list');
+    if (s.holidayWorkedList.length === 0) {
+      holListEl.textContent = 'Nema evidentiranih radnih smena na državne praznike u ovom mesecu.';
+    } else {
+      const items = s.holidayWorkedList.map(h => {
+        const dt = fromKey(h.dateKey);
+        return `${dt.getDate()}. ${SR_MONTHS_SHORT[dt.getMonth()]} (${h.holidayName}, ${h.hours}h)`;
+      });
+      holListEl.textContent = `Rad na praznike: ${items.join(' · ')}`;
+    }
+
+    // Custom extras list
+    const extrasEl = document.getElementById('sal-extras-list');
+    if (calc.md.extras.length === 0) {
+      extrasEl.innerHTML = '<div style="font-size:12px;color:var(--sm-text-muted);padding:4px 0">Nema dodatnih stavki za ovaj mesec.</div>';
+    } else {
+      extrasEl.innerHTML = calc.md.extras.map((item, idx) => `
+        <div class="sm-custom-item-row">
+          <div style="min-width:0">
+            <div style="font-size:13px;font-weight:600">${escapeHtml(item.name)}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+            <span style="font-size:13px;font-weight:700;color:#6EE7B7;font-variant-numeric:tabular-nums">+${escapeHtml(formatMoney(item.amount, calc.currency))}</span>
+            <button type="button" class="sm-icon-btn" style="width:30px;height:30px" data-del-extra="${idx}" aria-label="Ukloni dodatak">×</button>
+          </div>
+        </div>
+      `).join('');
+      extrasEl.querySelectorAll('[data-del-extra]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.delExtra);
+          setSalaryMonthData(year, month, d => ({ ...d, extras: d.extras.filter((_, idx) => idx !== i) }));
+          renderSalaryTab();
+        });
+      });
+    }
+
+    // Custom deductions list
+    const dedEl = document.getElementById('sal-deductions-list');
+    if (calc.md.deductions.length === 0) {
+      dedEl.innerHTML = '<div style="font-size:12px;color:var(--sm-text-muted);padding:4px 0">Nema unetih odbitaka za ovaj mesec.</div>';
+    } else {
+      dedEl.innerHTML = calc.md.deductions.map((item, idx) => `
+        <div class="sm-custom-item-row">
+          <div style="min-width:0">
+            <div style="font-size:13px;font-weight:600">${escapeHtml(item.name)}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+            <span style="font-size:13px;font-weight:700;color:#FDA4AF;font-variant-numeric:tabular-nums">−${escapeHtml(formatMoney(item.amount, calc.currency))}</span>
+            <button type="button" class="sm-icon-btn" style="width:30px;height:30px" data-del-ded="${idx}" aria-label="Ukloni odbitak">×</button>
+          </div>
+        </div>
+      `).join('');
+      dedEl.querySelectorAll('[data-del-ded]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.delDed);
+          setSalaryMonthData(year, month, d => ({ ...d, deductions: d.deductions.filter((_, idx) => idx !== i) }));
+          renderSalaryTab();
+        });
+      });
+    }
+
+    // Detailed itemized breakdown
+    document.getElementById('sal-breakdown-sub').textContent =
+      `${SR_MONTHS[month]} ${year}. · ${calc.cfg.grossNet === 'gross' ? 'Bruto → Procenjeni neto' : 'Direktan neto obračun'}`;
+
+    const rows = [];
+    rows.push({
+      label: 'Redovan rad',
+      sub: `${s.regularHours} h × ${formatRate(calc.effectiveRate, calc.currency)}`,
+      val: formatMoney(calc.regularPay, calc.currency)
+    });
+    if (s.nightHours > 0 || calc.nightPct > 0) {
+      rows.push({
+        label: 'Uvećanje za noćni rad',
+        sub: `${s.nightHours} h × ${calc.nightPct}%`,
+        val: `+${formatMoney(calc.nightPay, calc.currency)}`
+      });
+    }
+    if (s.overtimeHours > 0 || calc.overtimePct > 0) {
+      rows.push({
+        label: 'Prekovremeni rad',
+        sub: `${s.overtimeHours} h × (100% + ${calc.overtimePct}%)`,
+        val: `+${formatMoney(calc.overtimeTotalPay, calc.currency)}`
+      });
+    }
+    if (s.holidayHours > 0 || calc.holidayPct > 0) {
+      rows.push({
+        label: 'Uvećanje za državne praznike',
+        sub: `${s.holidayHours} h (${s.holidayDays} ${s.holidayDays === 1 ? 'dan' : 'dana'}) × ${calc.holidayPct}%`,
+        val: `+${formatMoney(calc.holidayPay, calc.currency)}`
+      });
+    }
+    if (calc.mealPay > 0) {
+      rows.push({
+        label: 'Topli obrok',
+        sub: calc.cfg.mealMode === 'daily' ? `${s.workDays} radnih dana × ${formatMoney(calc.cfg.mealAmount, calc.currency)}` : 'Mesečni iznos',
+        val: `+${formatMoney(calc.mealPay, calc.currency)}`
+      });
+    }
+    if (calc.transportPay > 0) {
+      rows.push({ label: 'Prevoz', sub: 'Mesečna naknada', val: `+${formatMoney(calc.transportPay, calc.currency)}` });
+    }
+    if (calc.bonusPay > 0) {
+      rows.push({ label: 'Bonus / stimulacija', sub: `${SR_MONTHS[month]} ${year}.`, val: `+${formatMoney(calc.bonusPay, calc.currency)}` });
+    }
+    calc.extrasList.forEach(ex => {
+      rows.push({ label: ex.name, sub: 'Dodatak', val: `+${formatMoney(ex.amount, calc.currency)}` });
+    });
+    if (calc.cfg.grossNet === 'gross') {
+      rows.push({
+        label: 'Ukupno procenjeni bruto',
+        sub: 'Zbir pre poreza i doprinosa',
+        val: formatMoney(calc.grossTotal, calc.currency)
+      });
+      rows.push({
+        label: `Porezi i doprinosi (${calc.taxPct}%)`,
+        sub: 'Po tvojoj unetoj stopi',
+        val: `−${formatMoney(calc.taxAmount, calc.currency)}`,
+        deduction: true
+      });
+    }
+    calc.deductionsList.forEach(d => {
+      rows.push({ label: d.name, sub: 'Odbitak / umanjenje', val: `−${formatMoney(d.amount, calc.currency)}`, deduction: true });
+    });
+
+    const bdListEl = document.getElementById('sal-breakdown-list');
+    bdListEl.innerHTML = rows.map(r => `
+      <div class="sm-breakdown-row ${r.deduction ? 'deduction' : ''}">
+        <div class="sm-breakdown-lbl">
+          <span>${escapeHtml(r.label)}</span>
+          ${r.sub ? `<span class="sm-breakdown-sub">${escapeHtml(r.sub)}</span>` : ''}
+        </div>
+        <span class="sm-breakdown-val">${escapeHtml(r.val)}</span>
+      </div>
+    `).join('') + `
+      <div class="sm-breakdown-row total">
+        <div class="sm-breakdown-lbl">
+          <span>Procenjena neto plata</span>
+          <span class="sm-breakdown-sub">Informativna procena (nije zvaničan obračun)</span>
+        </div>
+        <span class="sm-breakdown-val" style="color:var(--sm-primary)">${escapeHtml(formatMoney(calc.estimatedNet, calc.currency))}</span>
+      </div>
+    `;
+
+    // 12-Month Salary Comparison for current year
+    document.getElementById('sal-comp-year-sub').textContent = `Godišnje poređenje procenjene neto plate za ${year}.`;
+    const allMonths = [];
+    for (let m = 0; m < 12; m++) {
+      allMonths.push(computeMonthlySalary(year, m));
+    }
+
+    const activeMonths = allMonths.filter(c => c.stats.workDays > 0 || c.estimatedNet > 0);
+    const yearSum = allMonths.reduce((acc, c) => acc + c.estimatedNet, 0);
+    const yearAvg = activeMonths.length > 0 ? yearSum / activeMonths.length : 0;
+    const bestMonth = activeMonths.reduce((best, c) => (!best || c.estimatedNet > best.estimatedNet ? c : best), null);
+
+    document.getElementById('sal-year-sum').textContent = formatMoney(yearSum, calc.currency);
+    document.getElementById('sal-year-avg').textContent = formatMoney(yearAvg, calc.currency);
+    document.getElementById('sal-year-max').textContent = bestMonth && bestMonth.estimatedNet > 0
+      ? `${SR_MONTHS_SHORT[bestMonth.month]}`
+      : '—';
+
+    const maxNet = Math.max(1, ...allMonths.map(c => c.estimatedNet));
+    const chartEl = document.getElementById('sal-year-chart');
+    chartEl.innerHTML = allMonths.map(c => {
+      const hPct = c.estimatedNet > 0 ? Math.max(8, Math.round((c.estimatedNet / maxNet) * 100)) : 4;
+      return `
+        <div class="sm-year-col ${c.month === month ? 'active' : ''}" data-sal-jump="${c.month}" title="${SR_MONTHS[c.month]}: ${formatMoney(c.estimatedNet, c.currency)}">
+          <div class="sm-year-bar" style="height:${hPct}%"></div>
+          <span class="sm-year-lbl">${SR_MONTHS_SHORT[c.month].slice(0, 1)}</span>
+        </div>
+      `;
+    }).join('');
+
+    const compListEl = document.getElementById('sal-comp-list');
+    const displayMonths = activeMonths.length > 0 ? activeMonths : [allMonths[month]];
+    compListEl.innerHTML = displayMonths.map(c => `
+      <div class="sm-comp-row ${c.month === month ? 'active' : ''}" data-sal-jump="${c.month}">
+        <div class="sm-comp-left">
+          <div class="sm-comp-month">${SR_MONTHS[c.month]} ${c.year}.</div>
+          <div class="sm-comp-meta">${c.stats.regularHours}h red. · ${c.stats.nightHours}h noćni · +${c.stats.overtimeHours}h prek. · ${c.stats.holidayHours}h praz.</div>
+        </div>
+        <div class="sm-comp-val">${escapeHtml(formatMoney(c.estimatedNet, c.currency))}</div>
+      </div>
+    `).join('');
+
+    document.querySelectorAll('[data-sal-jump]').forEach(el => {
+      el.addEventListener('click', () => {
+        ui.viewMonth = Number(el.dataset.salJump);
+        renderAll();
+      });
+    });
+  }
+
+  // Export Monthly Salary Breakdown to CSV (UTF-8 BOM + semicolon for Serbian Excel/Sheets)
+  function exportSalaryCSV() {
+    const calc = computeMonthlySalary(ui.viewYear, ui.viewMonth);
+    const s = calc.stats;
+    const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = [
+      ['Smena — Informativni obračun mesečne plate', `${SR_MONTHS[calc.month]} ${calc.year}.`],
+      ['Napomena', 'Informativna procena na osnovu unetih parametara — nije zvaničan obračun zarade.'],
+      ['Način unosa', `${calc.cfg.basis === 'monthly' ? 'Osnovna mesečna zarada' : 'Satnica'} (${calc.cfg.grossNet === 'gross' ? 'Bruto' : 'Neto'})`],
+      ['Efektivna satnica', formatRate(calc.effectiveRate, calc.currency)],
+      ['Datum izvoza', formatBackupTimestamp(new Date().toISOString())],
+      [],
+      ['Stavka', 'Detalj / obračun', `Iznos (${calc.currency})`],
+      ['Redovan rad', `${s.regularHours} h (${s.workDays} radnih dana)`, Math.round(calc.regularPay * 100) / 100],
+      ['Uvećanje za noćni rad', `${s.nightHours} h × ${calc.nightPct}%`, Math.round(calc.nightPay * 100) / 100],
+      ['Prekovremeni rad', `${s.overtimeHours} h × (100% + ${calc.overtimePct}%)`, Math.round(calc.overtimeTotalPay * 100) / 100],
+      ['Uvećanje za državne praznike', `${s.holidayHours} h (${s.holidayDays} dana) × ${calc.holidayPct}%`, Math.round(calc.holidayPay * 100) / 100],
+      ['Topli obrok', calc.cfg.mealMode === 'daily' ? `${s.workDays} dana × ${calc.cfg.mealAmount || 0}` : 'Mesečni iznos', Math.round(calc.mealPay * 100) / 100],
+      ['Prevoz', 'Mesečna naknada', Math.round(calc.transportPay * 100) / 100],
+      ['Bonus / stimulacija', `${SR_MONTHS[calc.month]} ${calc.year}.`, Math.round(calc.bonusPay * 100) / 100]
+    ];
+
+    calc.extrasList.forEach(ex => {
+      rows.push([ex.name, 'Dodatak', Math.round((Number(ex.amount) || 0) * 100) / 100]);
+    });
+    if (calc.cfg.grossNet === 'gross') {
+      rows.push(['Procenjeni bruto', 'Zbir pre poreza i doprinosa', Math.round(calc.grossTotal * 100) / 100]);
+      rows.push([`Porezi i doprinosi (${calc.taxPct}%)`, 'Korisnički uneta stopa', -Math.round(calc.taxAmount * 100) / 100]);
+    }
+    calc.deductionsList.forEach(d => {
+      rows.push([d.name, 'Odbitak / umanjenje', -Math.round((Number(d.amount) || 0) * 100) / 100]);
+    });
+    rows.push([]);
+    rows.push(['PROCENJENA UKUPNA NETO PLATA', 'Informativna procena', Math.round(calc.estimatedNet * 100) / 100]);
+
+    const csv = '\uFEFF' + rows.map(r => r.map(esc).join(';')).join('\r\n');
+    const mk = getMonthKey(calc.year, calc.month);
+    downloadFile(`obracun-plate-${mk}.csv`, csv, 'text/csv;charset=utf-8');
+    showSnackbar(`Preuzet CSV obračun (${SR_MONTHS[calc.month]} ${calc.year}.)`);
+  }
+
+  // Pure-JS Offline A4 PDF 1.4 Generator (High-DPI Canvas -> JPEG -> Valid PDF with full Serbian UTF-8 č ć š ž đ!)
+  function buildSinglePageJpegPdf(jpegBytes, imgW, imgH) {
+    const encoder = new TextEncoder();
+    const parts = [];
+    const offsets = [0];
+    let length = 0;
+
+    const pushBytes = bytes => {
+      parts.push(bytes);
+      length += bytes.length;
+    };
+    const pushStr = str => pushBytes(encoder.encode(str));
+
+    pushStr('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+
+    const startObj = num => {
+      offsets[num] = length;
+      pushStr(`${num} 0 obj\n`);
+    };
+
+    // 1: Catalog
+    startObj(1);
+    pushStr('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+    // 2: Pages
+    startObj(2);
+    pushStr('<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+
+    // 3: Page (A4: 595.28 x 841.89 pt)
+    startObj(3);
+    pushStr('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n');
+
+    // 4: Image XObject (JPEG DCTDecode)
+    startObj(4);
+    pushStr(`<< /Type /XObject /Subtype /Image /Width ${imgW} /Height ${imgH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`);
+    pushBytes(jpegBytes);
+    pushStr('\nendstream\nendobj\n');
+
+    // 5: Page Content Stream
+    const contentStream = 'q\n595.28 0 0 841.89 0 0 cm\n/Im0 Do\nQ\n';
+    startObj(5);
+    pushStr(`<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`);
+
+    const xrefStart = length;
+    pushStr('xref\n0 6\n0000000000 65535 f \n');
+    for (let i = 1; i <= 5; i++) {
+      pushStr(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+    }
+    pushStr(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`);
+
+    const pdf = new Uint8Array(length);
+    let pos = 0;
+    for (const p of parts) {
+      pdf.set(p, pos);
+      pos += p.length;
+    }
+    return pdf;
+  }
+
+  function exportSalaryPDF() {
+    const calc = computeMonthlySalary(ui.viewYear, ui.viewMonth);
+    const s = calc.stats;
+    const W = 1240;
+    const H = 1754;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+
+    // Printable clean A4 background
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, W, H);
+
+    // Top dark header band
+    ctx.fillStyle = '#0E1116';
+    ctx.fillRect(0, 0, W, 210);
+    ctx.fillStyle = '#2DD4BF';
+    ctx.fillRect(0, 204, W, 6);
+
+    ctx.fillStyle = '#F2F5F9';
+    ctx.font = 'bold 40px Roboto, -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText('SMENA — Informativni obračun mesečne plate', 70, 96);
+
+    ctx.fillStyle = '#9AA5B4';
+    ctx.font = '24px Roboto, -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(`Period: ${SR_MONTHS[calc.month]} ${calc.year}.   •   Izvezeno: ${formatBackupTimestamp(new Date().toISOString())}`, 70, 142);
+    ctx.fillText(`Osnova: ${calc.cfg.basis === 'monthly' ? 'Osnovna mesečna zarada' : 'Satnica'} (${calc.cfg.grossNet === 'gross' ? 'Bruto' : 'Neto'})   •   Satnica: ${formatRate(calc.effectiveRate, calc.currency)}`, 70, 178);
+
+    // Disclaimer box
+    ctx.fillStyle = '#FEF3C7';
+    ctx.fillRect(70, 240, W - 140, 74);
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(70, 240, W - 140, 74);
+    ctx.fillStyle = '#92400E';
+    ctx.font = 'bold 21px Roboto, sans-serif';
+    ctx.fillText('NAPOMENA: Ovo je informativna procena obračunata na osnovu tvojih smena i unetih parametara.', 92, 274);
+    ctx.font = '20px Roboto, sans-serif';
+    ctx.fillText('Ne predstavlja zvaničan obračun zarade (platni listić) poslodavca.', 92, 302);
+
+    // 4 KPI hour boxes
+    const kpis = [
+      { lbl: 'Redovni sati', val: `${s.regularHours} h (${s.workDays} d.)`, color: '#0F766E' },
+      { lbl: 'Noćni rad', val: `${s.nightHours} h (+${calc.nightPct}%)`, color: '#0369A1' },
+      { lbl: 'Prekovremeno', val: `${s.overtimeHours} h (+${calc.overtimePct}%)`, color: '#B45309' },
+      { lbl: 'Državni praznici', val: `${s.holidayHours} h (+${calc.holidayPct}%)`, color: '#BE123C' }
+    ];
+    const boxW = (W - 140 - 45) / 4;
+    kpis.forEach((k, i) => {
+      const bx = 70 + i * (boxW + 15);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillRect(bx, 342, boxW, 108);
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bx, 342, boxW, 108);
+      ctx.fillStyle = '#64748B';
+      ctx.font = '20px Roboto, sans-serif';
+      ctx.fillText(k.lbl, bx + 18, 380);
+      ctx.fillStyle = k.color;
+      ctx.font = 'bold 28px Roboto, sans-serif';
+      ctx.fillText(k.val, bx + 18, 424);
+    });
+
+    // Itemized table header
+    let y = 500;
+    ctx.fillStyle = '#0F172A';
+    ctx.font = 'bold 26px Roboto, sans-serif';
+    ctx.fillText('Specifikacija obračuna po stavkama', 70, y);
+    y += 24;
+
+    ctx.fillStyle = '#F1F5F9';
+    ctx.fillRect(70, y, W - 140, 48);
+    ctx.fillStyle = '#334155';
+    ctx.font = 'bold 21px Roboto, sans-serif';
+    ctx.fillText('Stavka', 90, y + 31);
+    ctx.fillText('Detalj / obračun', 560, y + 31);
+    ctx.textAlign = 'right';
+    ctx.fillText(`Iznos (${calc.currency})`, W - 90, y + 31);
+    ctx.textAlign = 'left';
+    y += 58;
+
+    const lines = [
+      ['Redovan rad', `${s.regularHours} h × ${formatRate(calc.effectiveRate, calc.currency)}`, formatMoney(calc.regularPay, calc.currency), false],
+      ['Uvećanje za noćni rad', `${s.nightHours} h × ${calc.nightPct}%`, `+${formatMoney(calc.nightPay, calc.currency)}`, false],
+      ['Prekovremeni rad', `${s.overtimeHours} h × (100% + ${calc.overtimePct}%)`, `+${formatMoney(calc.overtimeTotalPay, calc.currency)}`, false],
+      ['Uvećanje za državne praznike', `${s.holidayHours} h (${s.holidayDays} dana) × ${calc.holidayPct}%`, `+${formatMoney(calc.holidayPay, calc.currency)}`, false]
+    ];
+    if (calc.mealPay > 0) {
+      lines.push(['Topli obrok', calc.cfg.mealMode === 'daily' ? `${s.workDays} dana × ${calc.cfg.mealAmount}` : 'Mesečni iznos', `+${formatMoney(calc.mealPay, calc.currency)}`, false]);
+    }
+    if (calc.transportPay > 0) {
+      lines.push(['Prevoz', 'Mesečna naknada', `+${formatMoney(calc.transportPay, calc.currency)}`, false]);
+    }
+    if (calc.bonusPay > 0) {
+      lines.push(['Bonus / stimulacija', `${SR_MONTHS[calc.month]} ${calc.year}.`, `+${formatMoney(calc.bonusPay, calc.currency)}`, false]);
+    }
+    calc.extrasList.forEach(ex => {
+      lines.push([ex.name, 'Dodatak', `+${formatMoney(ex.amount, calc.currency)}`, false]);
+    });
+    if (calc.cfg.grossNet === 'gross') {
+      lines.push(['Procenjeni bruto', 'Zbir pre poreza i doprinosa', formatMoney(calc.grossTotal, calc.currency), false]);
+      lines.push([`Porezi i doprinosi (${calc.taxPct}%)`, 'Uneta stopa', `−${formatMoney(calc.taxAmount, calc.currency)}`, true]);
+    }
+    calc.deductionsList.forEach(d => {
+      lines.push([d.name, 'Odbitak / umanjenje', `−${formatMoney(d.amount, calc.currency)}`, true]);
+    });
+
+    for (const [name, sub, val, isDed] of lines) {
+      if (y > 1440) break;
+      ctx.fillStyle = '#0F172A';
+      ctx.font = 'bold 21px Roboto, sans-serif';
+      ctx.fillText(name.slice(0, 38), 90, y + 26);
+      ctx.fillStyle = '#475569';
+      ctx.font = '20px Roboto, sans-serif';
+      ctx.fillText(sub.slice(0, 42), 560, y + 26);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = isDed ? '#BE123C' : '#0F172A';
+      ctx.font = 'bold 22px Roboto, sans-serif';
+      ctx.fillText(val, W - 90, y + 26);
+      ctx.textAlign = 'left';
+
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(70, y + 44);
+      ctx.lineTo(W - 70, y + 44);
+      ctx.stroke();
+      y += 50;
+    }
+
+    // Highlighted Total Bar
+    y = Math.max(y + 24, 1470);
+    ctx.fillStyle = '#0E1116';
+    ctx.fillRect(70, y, W - 140, 118);
+    ctx.fillStyle = '#9AA5B4';
+    ctx.font = '22px Roboto, sans-serif';
+    ctx.fillText('PROCENJENA UKUPNA NETO PLATA (INFORMATIVNO)', 100, y + 44);
+    ctx.fillStyle = '#2DD4BF';
+    ctx.font = 'bold 46px Roboto, sans-serif';
+    ctx.fillText(formatMoney(calc.estimatedNet, calc.currency), 100, y + 96);
+
+    // Footer
+    ctx.fillStyle = '#64748B';
+    ctx.font = '18px Roboto, sans-serif';
+    ctx.fillText('Generisano lokalno na uređaju u aplikaciji Smena (bez servera).', 70, H - 56);
+
+    try {
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      const b64 = dataUrl.split(',')[1];
+      const binStr = atob(b64);
+      const jpegBytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) jpegBytes[i] = binStr.charCodeAt(i);
+
+      const pdfBytes = buildSinglePageJpegPdf(jpegBytes, W, H);
+      const mk = getMonthKey(calc.year, calc.month);
+      downloadFile(`obracun-plate-${mk}.pdf`, pdfBytes, 'application/pdf');
+      showSnackbar(`Preuzet PDF obračun (${SR_MONTHS[calc.month]} ${calc.year}.)`);
+    } catch {
+      showSnackbar('Greška pri generisanju PDF fajla');
+    }
   }
 
   // Settings Tab
@@ -1193,10 +1944,11 @@
         if (inp.dataset.shiftStart) s.start = inp.value;
         if (inp.dataset.shiftEnd) s.end = inp.value;
         s.hours = calcDurationHours(s.start, s.end);
+        s.nightHours = calcNightHours(s.start, s.end);
         saveState();
         renderSettingsTab();
         renderTodayBanner();
-        showSnackbar(`Ažurirano radno vreme (${s.hours} h)`);
+        showSnackbar(`Ažurirano radno vreme (${s.hours} h${s.nightHours > 0 ? `, noćni ${s.nightHours} h` : ''})`);
       });
     });
 
@@ -1286,6 +2038,44 @@
 
     const lc = candidate.leaveConfig || {};
     const st = candidate.settings || {};
+    const scRaw = candidate.salaryConfig && typeof candidate.salaryConfig === 'object' ? candidate.salaryConfig : {};
+    const optNum = v => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null));
+    const salaryConfig = {
+      basis: scRaw.basis === 'monthly' ? 'monthly' : 'hourly',
+      grossNet: scRaw.grossNet === 'gross' ? 'gross' : 'net',
+      currency: scRaw.currency === 'EUR' ? 'EUR' : 'RSD',
+      hourlyRate: optNum(scRaw.hourlyRate),
+      baseMonthly: optNum(scRaw.baseMonthly),
+      monthlyFundHours: optNum(scRaw.monthlyFundHours),
+      taxPct: optNum(scRaw.taxPct),
+      nightPct: optNum(scRaw.nightPct),
+      overtimePct: optNum(scRaw.overtimePct),
+      holidayPct: optNum(scRaw.holidayPct),
+      mealAmount: optNum(scRaw.mealAmount),
+      mealMode: scRaw.mealMode === 'daily' ? 'daily' : 'monthly',
+      transportAmount: optNum(scRaw.transportAmount)
+    };
+
+    const cleanSalaryMonths = {};
+    if (candidate.salaryMonths && typeof candidate.salaryMonths === 'object') {
+      for (const [mk, mv] of Object.entries(candidate.salaryMonths)) {
+        if (!/^\d{4}-\d{2}$/.test(mk) || !mv || typeof mv !== 'object') continue;
+        const cleanItems = arr => Array.isArray(arr)
+          ? arr
+              .filter(it => it && typeof it === 'object' && Number.isFinite(Number(it.amount)) && Number(it.amount) > 0)
+              .map(it => ({
+                id: String(it.id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+                name: String(it.name || 'Stavka').slice(0, 40),
+                amount: Number(it.amount)
+              }))
+          : [];
+        cleanSalaryMonths[mk] = {
+          bonus: optNum(mv.bonus),
+          extras: cleanItems(mv.extras),
+          deductions: cleanItems(mv.deductions)
+        };
+      }
+    }
 
     return {
       shifts,
@@ -1297,13 +2087,14 @@
       },
       settings: {
         showHolidays: st.showHolidays !== false,
-        hourlyRate: Math.max(0, Number(st.hourlyRate) || 620),
         wideMode: Boolean(st.wideMode),
         googleClientId: typeof st.googleClientId === 'string' ? st.googleClientId.trim() : '',
         googleCalendarId: typeof st.googleCalendarId === 'string' ? st.googleCalendarId : '',
         googleCalendarName: typeof st.googleCalendarName === 'string' ? st.googleCalendarName : '',
         lastGcalSyncAt: typeof st.lastGcalSyncAt === 'string' ? st.lastGcalSyncAt : ''
-      }
+      },
+      salaryConfig,
+      salaryMonths: cleanSalaryMonths
     };
   }
 
@@ -1416,6 +2207,7 @@
     renderCalendar();
     if (ui.activeTab === 'leave') renderLeaveTab();
     if (ui.activeTab === 'stats') renderStatsTab();
+    if (ui.activeTab === 'salary') renderSalaryTab();
     if (ui.activeTab === 'settings') renderSettingsTab();
   }
 
@@ -3169,12 +3961,123 @@
       renderLeaveTab();
     });
 
-    // Stats hourly rate
-    document.getElementById('stats-hourly-rate').addEventListener('input', e => {
-      state.settings.hourlyRate = Math.max(0, Number(e.target.value) || 0);
-      saveState();
-      renderStatsTab();
+    // Quick jump from Pregled tab to Kalkulator plate
+    document.getElementById('btn-stats-open-salary').addEventListener('click', () => {
+      switchTab('salary');
     });
+
+    // Salary Calculator tab controls
+    document.getElementById('btn-sal-prev').addEventListener('click', () => shiftMonth(-1));
+    document.getElementById('btn-sal-next').addEventListener('click', () => shiftMonth(1));
+
+    document.querySelectorAll('[data-sal-basis]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        ensureSalaryState();
+        state.salaryConfig.basis = btn.dataset.salBasis === 'monthly' ? 'monthly' : 'hourly';
+        saveState();
+        renderSalaryTab();
+      });
+    });
+
+    document.querySelectorAll('[data-sal-gn]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        ensureSalaryState();
+        state.salaryConfig.grossNet = btn.dataset.salGn === 'gross' ? 'gross' : 'net';
+        saveState();
+        renderSalaryTab();
+      });
+    });
+
+    document.getElementById('sal-currency').addEventListener('change', e => {
+      ensureSalaryState();
+      state.salaryConfig.currency = e.target.value === 'EUR' ? 'EUR' : 'RSD';
+      saveState();
+      renderSalaryTab();
+    });
+
+    document.getElementById('sal-meal-mode').addEventListener('change', e => {
+      ensureSalaryState();
+      state.salaryConfig.mealMode = e.target.value === 'daily' ? 'daily' : 'monthly';
+      saveState();
+      renderSalaryTab();
+    });
+
+    const salaryNumBindings = [
+      ['sal-hourly-rate', 'hourlyRate'],
+      ['sal-base-monthly', 'baseMonthly'],
+      ['sal-month-fund', 'monthlyFundHours'],
+      ['sal-tax-pct', 'taxPct'],
+      ['sal-night-pct', 'nightPct'],
+      ['sal-ot-pct', 'overtimePct'],
+      ['sal-hol-pct', 'holidayPct'],
+      ['sal-meal-amount', 'mealAmount'],
+      ['sal-transport', 'transportAmount']
+    ];
+    salaryNumBindings.forEach(([elId, key]) => {
+      document.getElementById(elId).addEventListener('input', e => {
+        ensureSalaryState();
+        state.salaryConfig[key] = parseOptionalNumber(e.target.value);
+        saveState();
+        renderSalaryTab();
+      });
+    });
+
+    document.getElementById('sal-month-bonus').addEventListener('input', e => {
+      const val = parseOptionalNumber(e.target.value);
+      setSalaryMonthData(ui.viewYear, ui.viewMonth, d => ({ ...d, bonus: val }));
+      renderSalaryTab();
+    });
+
+    const addCustomSalaryExtra = () => {
+      const nameEl = document.getElementById('sal-add-name');
+      const amtEl = document.getElementById('sal-add-amount');
+      const amount = parseOptionalNumber(amtEl.value);
+      if (!amount || amount <= 0) {
+        showSnackbar('Unesi iznos dodatka veći od 0');
+        amtEl.focus();
+        return;
+      }
+      const name = nameEl.value.trim().slice(0, 40) || 'Dodatak';
+      setSalaryMonthData(ui.viewYear, ui.viewMonth, d => ({
+        ...d,
+        extras: [...d.extras, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name, amount }]
+      }));
+      nameEl.value = '';
+      amtEl.value = '';
+      renderSalaryTab();
+      showSnackbar(`Dodato: ${name}`);
+    };
+    document.getElementById('btn-sal-add-extra').addEventListener('click', addCustomSalaryExtra);
+    document.getElementById('sal-add-amount').addEventListener('keydown', e => {
+      if (e.key === 'Enter') addCustomSalaryExtra();
+    });
+
+    const addCustomSalaryDed = () => {
+      const nameEl = document.getElementById('sal-ded-name');
+      const amtEl = document.getElementById('sal-ded-amount');
+      const amount = parseOptionalNumber(amtEl.value);
+      if (!amount || amount <= 0) {
+        showSnackbar('Unesi iznos odbitka veći od 0');
+        amtEl.focus();
+        return;
+      }
+      const name = nameEl.value.trim().slice(0, 40) || 'Odbitak';
+      setSalaryMonthData(ui.viewYear, ui.viewMonth, d => ({
+        ...d,
+        deductions: [...d.deductions, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name, amount }]
+      }));
+      nameEl.value = '';
+      amtEl.value = '';
+      renderSalaryTab();
+      showSnackbar(`Dodat odbitak: ${name}`);
+    };
+    document.getElementById('btn-sal-add-ded').addEventListener('click', addCustomSalaryDed);
+    document.getElementById('sal-ded-amount').addEventListener('keydown', e => {
+      if (e.key === 'Enter') addCustomSalaryDed();
+    });
+
+    document.getElementById('btn-sal-export-csv').addEventListener('click', exportSalaryCSV);
+    document.getElementById('btn-sal-export-pdf').addEventListener('click', exportSalaryPDF);
 
     // Settings controls
     document.getElementById('set-annual-minus').addEventListener('click', () => {

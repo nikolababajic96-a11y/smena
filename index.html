@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=5" />
+  <link rel="stylesheet" href="./styles.css?v=6" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -344,7 +344,7 @@
           <div class="sm-kpi-card">
             <div class="sm-kpi-label">Noćni rad</div>
             <div id="kpi-night-hours" class="sm-kpi-value" style="color:#38BDF8">0 h</div>
-            <div class="sm-kpi-sub">Uvećanje +26%</div>
+            <div class="sm-kpi-sub">Treća / noćna smena</div>
           </div>
           <div class="sm-kpi-card">
             <div class="sm-kpi-label">Prekovremeno</div>
@@ -372,23 +372,271 @@
           <div id="stats-year-chart" class="sm-year-chart"></div>
         </div>
 
-        <!-- Procena mesečne zarade -->
+        <!-- Brzi pregled kalkulatora plate -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:8px">
+            <div>
+              <h2 class="sm-card-title">Kalkulator mesečne plate</h2>
+              <div class="sm-card-subtitle">Informativna procena na osnovu tvojih parametara</div>
+            </div>
+          </div>
+          <div style="background:var(--sm-surface-2);border-radius:12px;padding:12px;margin-bottom:10px">
+            <div style="font-size:12px;color:var(--sm-text-sec)">Procenjena neto plata za izabrani mesec</div>
+            <div id="stats-est-total" style="font-size:22px;font-weight:800;color:var(--sm-primary);margin-top:2px;font-variant-numeric:tabular-nums">Unesi parametre</div>
+            <div id="stats-est-breakdown" style="font-size:12px;color:var(--sm-text-sec);margin-top:4px"></div>
+          </div>
+          <button id="btn-stats-open-salary" type="button" class="sm-btn-secondary">Otvori detaljan obračun plate</button>
+        </div>
+      </section>
+
+      <!-- TAB 4: KALKULATOR MESEČNE PLATE -->
+      <section class="sm-tab-panel" data-tab="salary" aria-label="Kalkulator mesečne plate">
+        <div class="sm-month-bar">
+          <button id="btn-sal-prev" type="button" class="sm-icon-btn" aria-label="Prethodni mesec">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <div id="sal-month-title" class="sm-month-title">Decembar 2026</div>
+          <button id="btn-sal-next" type="button" class="sm-icon-btn" aria-label="Sledeći mesec">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </div>
+
+        <!-- Hero kartica: Procenjena neto plata -->
+        <div class="sm-salary-hero">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span style="font-size:12.5px;font-weight:600;color:var(--sm-text-sec)">Procenjena ukupna neto plata</span>
+            <span id="sal-mode-badge" class="sm-badge-inline" style="background:var(--sm-primary-dim);color:var(--sm-primary)">Procena · Neto</span>
+          </div>
+          <div id="sal-net-total" class="sm-salary-total">0 RSD</div>
+          <div id="sal-hero-chips" class="sm-salary-subrow"></div>
+          <div class="sm-disclaimer-box">
+            <strong>Napomena:</strong> Ovo je informativna procena obračunata isključivo na osnovu tvojih smena i parametara koje si sam uneo. Ne predstavlja zvaničan obračun zarade (platni listić).
+          </div>
+        </div>
+
+        <!-- Automatski sati iz kalendara -->
         <div class="sm-card">
           <div class="sm-card-header" style="margin-bottom:10px">
             <div>
-              <h2 class="sm-card-title">Okvirna procena zarade</h2>
-              <div class="sm-card-subtitle">Uračunava noćni (+26%), prekovremeni (+26%) i praznik (+110%)</div>
+              <h2 class="sm-card-title">Sati iz kalendara smena</h2>
+              <div id="sal-shifts-summary" class="sm-card-subtitle">Automatski očitano iz tvog kalendara</div>
             </div>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px">
-            <label for="stats-hourly-rate" class="sm-label" style="font-size:13px">Neto satnica (RSD)</label>
-            <input id="stats-hourly-rate" type="number" min="0" step="10" class="sm-input" style="width:128px;text-align:right;font-weight:700" />
+          <div class="sm-kpi-grid">
+            <div class="sm-stat-box">
+              <div id="sal-reg-hours" class="sm-stat-box-val" style="color:var(--sm-primary)">0 h</div>
+              <div class="sm-stat-box-lbl">Redovni radni sati</div>
+            </div>
+            <div class="sm-stat-box">
+              <div id="sal-night-hours" class="sm-stat-box-val" style="color:#38BDF8">0 h</div>
+              <div class="sm-stat-box-lbl">Noćni rad</div>
+            </div>
+            <div class="sm-stat-box">
+              <div id="sal-ot-hours" class="sm-stat-box-val" style="color:#F59E0B">0 h</div>
+              <div class="sm-stat-box-lbl">Prekovremeni sati</div>
+            </div>
+            <div class="sm-stat-box">
+              <div id="sal-hol-hours" class="sm-stat-box-val" style="color:#FB7185">0 h</div>
+              <div class="sm-stat-box-lbl">Rad na državne praznike</div>
+            </div>
           </div>
-          <div style="background:var(--sm-surface-2);border-radius:12px;padding:12px">
-            <div style="font-size:12px;color:var(--sm-text-sec)">Procenjena mesečna zarada</div>
-            <div id="stats-est-total" style="font-size:22px;font-weight:800;color:var(--sm-primary);margin-top:2px;font-variant-numeric:tabular-nums">0 RSD</div>
-            <div id="stats-est-breakdown" style="font-size:12px;color:var(--sm-text-sec);margin-top:4px"></div>
+          <div id="sal-hol-list" style="margin-top:8px;font-size:12px;color:var(--sm-text-sec)"></div>
+        </div>
+
+        <!-- Osnovna zarada, satnica i bruto/neto režim -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <div>
+              <h2 class="sm-card-title">Osnova zarade i satnica</h2>
+              <div class="sm-card-subtitle">Svi parametri su podesivi — aplikacija ne koristi izmišljene stope</div>
+            </div>
           </div>
+
+          <div class="sm-field" style="margin-bottom:10px">
+            <span class="sm-label">Način unosa osnove</span>
+            <div class="sm-seg-group">
+              <button id="btn-sal-basis-hourly" type="button" class="sm-seg-btn active" data-sal-basis="hourly">Satnica</button>
+              <button id="btn-sal-basis-monthly" type="button" class="sm-seg-btn" data-sal-basis="monthly">Osnovna mesečna</button>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 96px;gap:10px;align-items:end;margin-bottom:10px">
+            <div class="sm-field">
+              <span class="sm-label">Tip unetog iznosa</span>
+              <div class="sm-seg-group">
+                <button id="btn-sal-grossnet-net" type="button" class="sm-seg-btn active" data-sal-gn="net">Neto</button>
+                <button id="btn-sal-grossnet-gross" type="button" class="sm-seg-btn" data-sal-gn="gross">Bruto</button>
+              </div>
+            </div>
+            <label class="sm-field">
+              <span class="sm-label">Valuta</span>
+              <select id="sal-currency" class="sm-select">
+                <option value="RSD">RSD</option>
+                <option value="EUR">EUR</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="sal-hourly-wrap" style="margin-bottom:10px">
+            <label class="sm-field">
+              <span id="sal-hourly-label" class="sm-label">Neto satnica</span>
+              <input id="sal-hourly-rate" type="number" min="0" step="any" class="sm-input" placeholder="Unesi satnicu" />
+            </label>
+          </div>
+
+          <div id="sal-monthly-wrap" style="display:none;margin-bottom:10px">
+            <div class="sm-form-grid" style="margin-bottom:8px">
+              <label class="sm-field">
+                <span id="sal-monthly-label" class="sm-label">Osnovna neto zarada</span>
+                <input id="sal-base-monthly" type="number" min="0" step="any" class="sm-input" placeholder="Unesi osnovnu zaradu" />
+              </label>
+              <label class="sm-field">
+                <span class="sm-label">Fond sati u mesecu</span>
+                <input id="sal-month-fund" type="number" min="1" step="1" class="sm-input" placeholder="Auto (radni dani×8)" />
+              </label>
+            </div>
+            <div id="sal-derived-hourly-hint" style="font-size:12px;color:var(--sm-text-sec)"></div>
+          </div>
+
+          <div id="sal-tax-wrap" style="display:none;margin-bottom:4px">
+            <label class="sm-field">
+              <span class="sm-label">Ukupni porezi i doprinosi iz bruta (%)</span>
+              <input id="sal-tax-pct" type="number" min="0" max="99" step="0.1" class="sm-input" placeholder="Unesi % sa svog platnog listića" />
+            </label>
+            <div style="font-size:11.5px;color:var(--sm-text-muted);margin-top:4px">Unesi procenat umanjenja od bruto ka neto zaradi prema svom ugovoru / platnom listiću.</div>
+          </div>
+        </div>
+
+        <!-- Procenti uvećanja -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <div>
+              <h2 class="sm-card-title">Procenti uvećanja (%)</h2>
+              <div class="sm-card-subtitle">Unesi procente iz svog ugovora o radu</div>
+            </div>
+          </div>
+
+          <div class="sm-form-grid-3">
+            <label class="sm-field">
+              <span class="sm-label">Noćni (+%)</span>
+              <input id="sal-night-pct" type="number" min="0" max="500" step="0.5" class="sm-input" placeholder="0" />
+            </label>
+            <label class="sm-field">
+              <span class="sm-label">Prekovr. (+%)</span>
+              <input id="sal-ot-pct" type="number" min="0" max="500" step="0.5" class="sm-input" placeholder="0" />
+            </label>
+            <label class="sm-field">
+              <span class="sm-label">Praznik (+%)</span>
+              <input id="sal-hol-pct" type="number" min="0" max="500" step="0.5" class="sm-input" placeholder="0" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Dodaci: topli obrok, prevoz, bonus i drugi dodaci -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <div>
+              <h2 class="sm-card-title">Dodaci na zaradu</h2>
+              <div class="sm-card-subtitle">Topli obrok, prevoz, bonusi i ostali dodaci</div>
+            </div>
+          </div>
+
+          <div class="sm-form-grid" style="margin-bottom:10px">
+            <label class="sm-field">
+              <span class="sm-label">Topli obrok</span>
+              <input id="sal-meal-amount" type="number" min="0" step="any" class="sm-input" placeholder="0" />
+            </label>
+            <label class="sm-field">
+              <span class="sm-label">Obračun toplog obroka</span>
+              <select id="sal-meal-mode" class="sm-select">
+                <option value="monthly">Mesečni iznos</option>
+                <option value="daily">Po radnom danu</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="sm-form-grid" style="margin-bottom:10px">
+            <label class="sm-field">
+              <span class="sm-label">Prevoz (mesečno)</span>
+              <input id="sal-transport" type="number" min="0" step="any" class="sm-input" placeholder="0" />
+            </label>
+            <label class="sm-field">
+              <span class="sm-label">Bonus / stimulacija (mesec)</span>
+              <input id="sal-month-bonus" type="number" min="0" step="any" class="sm-input" placeholder="0" />
+            </label>
+          </div>
+
+          <div class="sm-divider"></div>
+          <div class="sm-label" style="margin-bottom:6px">Drugi dodaci za ovaj mesec (npr. regres, nagrada)</div>
+          <div class="sm-add-inline" style="margin-bottom:8px">
+            <input id="sal-add-name" type="text" class="sm-input" style="min-height:40px;font-size:13px" placeholder="Naziv dodatka" maxlength="40" />
+            <input id="sal-add-amount" type="number" min="0" step="any" class="sm-input" style="min-height:40px;font-size:13px" placeholder="Iznos" />
+            <button id="btn-sal-add-extra" type="button" class="sm-pill-btn active" style="height:40px;border-radius:11px;padding:0 12px">+</button>
+          </div>
+          <div id="sal-extras-list" class="sm-mini-list"></div>
+        </div>
+
+        <!-- Odbici i umanjenja -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <div>
+              <h2 class="sm-card-title">Odbici i umanjenja (za ovaj mesec)</h2>
+              <div class="sm-card-subtitle">Sindikat, kredit, akontacija, kantina i ostala umanjenja</div>
+            </div>
+          </div>
+
+          <div class="sm-add-inline" style="margin-bottom:8px">
+            <input id="sal-ded-name" type="text" class="sm-input" style="min-height:40px;font-size:13px" placeholder="Naziv odbitka" maxlength="40" />
+            <input id="sal-ded-amount" type="number" min="0" step="any" class="sm-input" style="min-height:40px;font-size:13px" placeholder="Iznos" />
+            <button id="btn-sal-add-ded" type="button" class="sm-pill-btn" style="height:40px;border-radius:11px;padding:0 12px;color:#FDA4AF;border-color:rgba(251,113,133,0.35)">+</button>
+          </div>
+          <div id="sal-deductions-list" class="sm-mini-list"></div>
+        </div>
+
+        <!-- Detaljan obračun po stavkama + Izvoz PDF / CSV -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:6px">
+            <div>
+              <h2 class="sm-card-title">Detaljan obračun po stavkama</h2>
+              <div id="sal-breakdown-sub" class="sm-card-subtitle">Informativna specifikacija zarade</div>
+            </div>
+          </div>
+
+          <div id="sal-breakdown-list" class="sm-breakdown-list"></div>
+
+          <div class="sm-divider"></div>
+          <div class="sm-btn-grid-2">
+            <button id="btn-sal-export-pdf" type="button" class="sm-btn-primary" style="min-height:44px;font-size:13px">Izvezi obračun (.PDF)</button>
+            <button id="btn-sal-export-csv" type="button" class="sm-btn-secondary" style="min-height:44px;font-size:13px">Izvezi obračun (.CSV)</button>
+          </div>
+        </div>
+
+        <!-- Pregled i poređenje plata po mesecima -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:8px">
+            <div>
+              <h2 class="sm-card-title">Poređenje plata po mesecima</h2>
+              <div id="sal-comp-year-sub" class="sm-card-subtitle">Godišnji pregled procenjene neto plate</div>
+            </div>
+          </div>
+
+          <div class="sm-kpi-grid" style="grid-template-columns:repeat(3,1fr);margin-bottom:10px">
+            <div class="sm-stat-box">
+              <div id="sal-year-sum" class="sm-stat-box-val" style="font-size:14.5px;color:var(--sm-primary)">0</div>
+              <div class="sm-stat-box-lbl">Godišnji zbir</div>
+            </div>
+            <div class="sm-stat-box">
+              <div id="sal-year-avg" class="sm-stat-box-val" style="font-size:14.5px">0</div>
+              <div class="sm-stat-box-lbl">Mesečni prosek</div>
+            </div>
+            <div class="sm-stat-box">
+              <div id="sal-year-max" class="sm-stat-box-val" style="font-size:14.5px;color:#6EE7B7">—</div>
+              <div class="sm-stat-box-lbl">Najveći mesec</div>
+            </div>
+          </div>
+
+          <div id="sal-year-chart" class="sm-year-chart"></div>
+          <div id="sal-comp-list" class="sm-comp-table"></div>
         </div>
       </section>
 
@@ -503,7 +751,7 @@
         <div class="sm-card">
           <div class="sm-card-header" style="margin-bottom:10px">
             <div>
-              <h2 class="sm-card-title">Aplikacija na telefonu (PWA · v5)</h2>
+              <h2 class="sm-card-title">Aplikacija na telefonu (PWA · v6)</h2>
               <div id="pwa-status-sub" class="sm-card-subtitle">Radi potpuno bez interneta nakon prvog učitavanja</div>
             </div>
           </div>
@@ -550,6 +798,17 @@
           </svg>
         </span>
         <span class="sm-nav-label">Pregled</span>
+      </button>
+
+      <button type="button" class="sm-nav-item" data-tab="salary" role="tab" aria-selected="false">
+        <span class="sm-nav-pill">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="5" width="20" height="14" rx="2.5" />
+            <path d="M2 10h20" />
+            <path d="M6 15h4" />
+          </svg>
+        </span>
+        <span class="sm-nav-label">Plata</span>
       </button>
 
       <button type="button" class="sm-nav-item" data-tab="settings" role="tab" aria-selected="false">
@@ -844,6 +1103,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=5"></script>
+  <script src="./app.js?v=6"></script>
 </body>
 </html>

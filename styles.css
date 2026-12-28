@@ -1146,10 +1146,10 @@ html, body {
   -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid var(--sm-border);
   height: calc(var(--sm-nav-height) + var(--sm-safe-bottom));
-  padding: 6px 8px calc(8px + var(--sm-safe-bottom));
+  padding: 6px 4px calc(8px + var(--sm-safe-bottom));
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 2px;
 }
 
 @media (min-width: 520px) {
@@ -1176,8 +1176,8 @@ html, body {
 }
 
 .sm-nav-pill {
-  width: 56px;
-  height: 32px;
+  width: 48px;
+  height: 30px;
   border-radius: 999px;
   display: grid;
   place-items: center;
@@ -1771,6 +1771,214 @@ html, body {
 .sm-gcal-progress.visible {
   display: block;
 }
+
+/* Kalkulator mesečne plate (Salary Module) */
+.sm-salary-hero {
+  background: linear-gradient(155deg, #17202B 0%, #131922 100%);
+  border: 1px solid var(--sm-border-strong);
+  border-radius: var(--sm-radius-md);
+  padding: 16px;
+}
+
+.sm-salary-total {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--sm-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  margin-top: 4px;
+}
+
+.sm-salary-subrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.sm-salary-chip {
+  background: var(--sm-surface-2);
+  border: 1px solid var(--sm-border);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--sm-text-sec);
+  font-variant-numeric: tabular-nums;
+}
+
+.sm-salary-chip strong {
+  color: var(--sm-text);
+  font-weight: 700;
+}
+
+.sm-disclaimer-box {
+  margin-top: 12px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.24);
+  color: #FDE68A;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.sm-seg-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  background: var(--sm-surface-2);
+  border: 1px solid var(--sm-border);
+  border-radius: 12px;
+}
+
+.sm-seg-btn {
+  min-height: 36px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--sm-text-sec);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.sm-seg-btn.active {
+  background: var(--sm-primary-dim);
+  color: var(--sm-primary);
+}
+
+.sm-breakdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sm-breakdown-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--sm-border);
+  font-size: 13px;
+}
+
+.sm-breakdown-row:last-child {
+  border-bottom: none;
+}
+
+.sm-breakdown-row.total {
+  padding-top: 11px;
+  margin-top: 4px;
+  border-top: 1px solid var(--sm-border-strong);
+  border-bottom: none;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--sm-primary);
+}
+
+.sm-breakdown-row.deduction .sm-breakdown-val {
+  color: #FDA4AF;
+}
+
+.sm-breakdown-lbl {
+  color: var(--sm-text);
+  min-width: 0;
+}
+
+.sm-breakdown-sub {
+  display: block;
+  font-size: 11.5px;
+  color: var(--sm-text-sec);
+  margin-top: 1px;
+}
+
+.sm-breakdown-val {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--sm-text);
+}
+
+.sm-custom-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--sm-surface-2);
+  border-radius: 11px;
+}
+
+.sm-add-inline {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.sm-comp-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.sm-comp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--sm-surface-2);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.sm-comp-row.active {
+  border-color: rgba(45, 212, 191, 0.42);
+  background: rgba(45, 212, 191, 0.08);
+}
+
+.sm-comp-left {
+  min-width: 0;
+}
+
+.sm-comp-month {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--sm-text);
+}
+
+.sm-comp-meta {
+  font-size: 11.5px;
+  color: var(--sm-text-sec);
+  font-variant-numeric: tabular-nums;
+}
+
+.sm-comp-val {
+  font-size: 13.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--sm-text);
+  white-space: nowrap;
+}
+
+.sm-delta-pos { color: #6EE7B7; font-weight: 700; }
+.sm-delta-neg { color: #FDA4AF; font-weight: 700; }
+
+.sm-form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
 
 
 
