@@ -1,9 +1,9 @@
-const CACHE_NAME = 'smena-pwa-v4';
+const CACHE_NAME = 'smena-pwa-v5';
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css',
-  './app.js',
+  './styles.css?v=5',
+  './app.js?v=5',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -13,7 +13,13 @@ const APP_SHELL = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(APP_SHELL))
+      .then(cache => Promise.all(
+        APP_SHELL.map(url =>
+          fetch(new Request(url, { cache: 'reload' }))
+            .then(res => (res && res.ok ? cache.put(url, res) : null))
+            .catch(() => null)
+        )
+      ))
       .then(() => self.skipWaiting())
   );
 });
@@ -35,34 +41,38 @@ self.addEventListener('fetch', event => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Navigation requests: serve cached index.html offline, update cache in background when online
-  if (req.mode === 'navigate') {
+  // Icons: cache-first
+  if (url.pathname.includes('/icons/')) {
     event.respondWith(
-      caches.match('./index.html').then(cached => {
-        const networkFetch = fetch(req).then(res => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then(c => c.put('./index.html', copy));
-          }
-          return res;
-        }).catch(() => cached);
-        return cached || networkFetch;
-      })
-    );
-    return;
-  }
-
-  // Static app assets: cache-first with stale-while-revalidate
-  event.respondWith(
-    caches.match(req).then(cached => {
-      const networkFetch = fetch(req).then(res => {
+      caches.match(req).then(cached => cached || fetch(req).then(res => {
         if (res && res.ok) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then(c => c.put(req, copy));
         }
         return res;
-      }).catch(() => cached);
-      return cached || networkFetch;
-    })
+      }))
+    );
+    return;
+  }
+
+  // HTML, JS, CSS, manifest: network-first (always fresh when online, instant cache fallback when offline!)
+  event.respondWith(
+    fetch(new Request(req, { cache: 'no-cache' }))
+      .then(res => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then(c => {
+            c.put(req, copy.clone());
+            if (req.mode === 'navigate') c.put('./index.html', copy);
+          });
+        }
+        return res;
+      })
+      .catch(() => {
+        if (req.mode === 'navigate') {
+          return caches.match('./index.html').then(r => r || caches.match('./'));
+        }
+        return caches.match(req);
+      })
   );
 });

@@ -2921,6 +2921,26 @@
     );
   }
 
+  function repairMisclassifiedFirstShifts() {
+    const meta = loadBackupMeta();
+    if (meta.v5FirstShiftRepaired) return;
+    let fixed = 0;
+    for (const entry of Object.values(state.entries || {})) {
+      if (!entry || entry.shiftId !== 'druga' || !entry.note) continue;
+      const n = normalizeTextSr(entry.note);
+      if (/\b(1\.?\s*smena|prve\s+smene)\b/.test(n) && !/\b(2\.?\s*smena|druge\s+smene)\b/.test(n)) {
+        entry.shiftId = 'prva';
+        fixed++;
+      }
+    }
+    meta.v5FirstShiftRepaired = true;
+    saveBackupMeta(meta);
+    if (fixed > 0) {
+      saveState();
+      setTimeout(() => showSnackbar(`Automatski ispravljeno ${fixed} prvih smena (I)`), 350);
+    }
+  }
+
   // Event Wiring
   function init() {
     // If localStorage was cleared by the browser, attempt seamless recovery from IndexedDB mirror; otherwise persist initial state
@@ -2930,6 +2950,7 @@
           try {
             state = normalizeImportedState(recovered);
             safeSave(state);
+            repairMisclassifiedFirstShifts();
             renderAll();
             showSnackbar('Podaci su automatski obnovljeni iz lokalne kopije');
             return;
@@ -2939,6 +2960,7 @@
       });
     }
 
+    repairMisclassifiedFirstShifts();
     ensureDailyAutoBackup();
     registerPWA();
     updateGcalStatusUI();
