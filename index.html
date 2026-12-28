@@ -144,6 +144,20 @@
               <div class="sm-quick-sub">Godišnji i slobodni</div>
             </div>
           </button>
+
+          <button id="btn-open-cal-import" type="button" class="sm-quick-card full-span">
+            <div class="sm-quick-icon">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </div>
+            <div>
+              <div class="sm-quick-title">Uvezi raspored iz kalendara</div>
+              <div class="sm-quick-sub">Učitaj .ICS ili .CSV fajl sa telefona uz pregled i izbor perioda</div>
+            </div>
+          </button>
         </div>
 
         <!-- Monthly Notes & Holidays -->
@@ -433,8 +447,9 @@
           <input id="import-json-input" type="file" accept=".json,application/json" style="display:none" />
 
           <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
-            <button id="btn-snapshot-now" type="button" class="sm-btn-secondary">Napravi lokalni snimak sada</button>
+            <button id="btn-settings-cal-import" type="button" class="sm-btn-secondary">Uvezi raspored iz kalendara (.ics / .csv)</button>
             <button id="btn-export-ics" type="button" class="sm-btn-secondary">Izvezi u Google Kalendar (.ics)</button>
+            <button id="btn-snapshot-now" type="button" class="sm-btn-secondary">Napravi lokalni snimak sada</button>
           </div>
 
           <div class="sm-divider"></div>
@@ -599,6 +614,84 @@
         </div>
 
         <button id="btn-rot-apply" type="button" class="sm-btn-primary">Primeni šablon na kalendar</button>
+      </div>
+    </div>
+
+    <!-- Bottom Sheet: Uvezi raspored iz kalendara (.ICS / .CSV) -->
+    <div id="cal-import-sheet-backdrop" class="sm-sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="cal-imp-title">
+      <div class="sm-sheet">
+        <div class="sm-sheet-handle"></div>
+        <div class="sm-sheet-head">
+          <div>
+            <h3 id="cal-imp-title" class="sm-sheet-title">Uvezi raspored iz kalendara</h3>
+            <div class="sm-sheet-sub">Podržava .ICS (Google/Samsung Kalendar) i .CSV (Excel/Sheets)</div>
+          </div>
+          <button type="button" class="sm-icon-btn" data-close-sheet aria-label="Zatvori">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <input id="cal-import-file-input" type="file" accept=".ics,.csv,text/calendar,text/csv,text/plain" style="display:none" />
+        <button id="btn-pick-cal-file" type="button" class="sm-file-drop" style="margin-bottom:12px">
+          <div style="min-width:0">
+            <div id="cal-imp-file-label" style="font-size:13.5px;font-weight:700">Izaberi .ICS ili .CSV fajl sa telefona</div>
+            <div id="cal-imp-file-sub" style="font-size:11.5px;color:var(--sm-text-sec);margin-top:2px">Automatski prepoznaje datume, smene i sprečava duplikate</div>
+          </div>
+          <span class="sm-pill-btn active" style="pointer-events:none;height:32px;padding:0 11px">Izaberi</span>
+        </button>
+
+        <div id="cal-imp-workspace" style="display:none">
+          <!-- Period za uvoz -->
+          <div class="sm-label" style="margin-bottom:6px">Period za uvoz</div>
+          <div class="sm-import-chips">
+            <button type="button" class="sm-pill-btn" style="height:30px;padding:0 10px;font-size:11.5px" data-imp-range="all">Ceo fajl</button>
+            <button type="button" class="sm-pill-btn" style="height:30px;padding:0 10px;font-size:11.5px" data-imp-range="month">Tekući mesec</button>
+            <button type="button" class="sm-pill-btn" style="height:30px;padding:0 10px;font-size:11.5px" data-imp-range="next30">Narednih 30 dana</button>
+            <button type="button" class="sm-pill-btn" style="height:30px;padding:0 10px;font-size:11.5px" data-imp-range="year">Tekuća godina</button>
+          </div>
+
+          <div class="sm-form-grid" style="margin-bottom:10px">
+            <label class="sm-field">
+              <span class="sm-label">Od datuma</span>
+              <input id="cal-imp-from" type="date" class="sm-input" />
+            </label>
+            <label class="sm-field">
+              <span class="sm-label">Do datuma</span>
+              <input id="cal-imp-to" type="date" class="sm-input" />
+            </label>
+          </div>
+
+          <label class="sm-field" style="margin-bottom:10px">
+            <span class="sm-label">Postojeći dani u aplikaciji (zaštita od dupliranja)</span>
+            <select id="cal-imp-conflict-mode" class="sm-select">
+              <option value="skip">Preskoči sve dane koji već imaju smenu (preporučeno)</option>
+              <option value="update">Ažuriraj samo ako je smena drugačija (preskoči iste duplikate)</option>
+            </select>
+          </label>
+
+          <!-- Statistika pregleda -->
+          <div class="sm-import-summary">
+            <div class="sm-import-stat">
+              <div id="cal-imp-cnt-ready" class="sm-import-stat-val" style="color:var(--sm-primary)">0</div>
+              <div class="sm-import-stat-lbl">Za uvoz</div>
+            </div>
+            <div class="sm-import-stat">
+              <div id="cal-imp-cnt-dup" class="sm-import-stat-val" style="color:#CBD5E1">0</div>
+              <div class="sm-import-stat-lbl">Duplikati / presk.</div>
+            </div>
+            <div class="sm-import-stat">
+              <div id="cal-imp-cnt-unk" class="sm-import-stat-val" style="color:#FDA4AF">0</div>
+              <div class="sm-import-stat-lbl">Neprepoznato</div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <span class="sm-label">Pregled pre uvoza (možeš izmeniti smenu po danu)</span>
+          </div>
+          <div id="cal-imp-preview-list" class="sm-import-preview-list"></div>
+
+          <button id="btn-cal-imp-confirm" type="button" class="sm-btn-primary">Uvezi 0 dana u raspored</button>
+        </div>
       </div>
     </div>
 

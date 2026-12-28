@@ -1535,6 +1535,665 @@
     }
   }
 
+  // =========================================================================
+  // Calendar Import Engine (.ICS & .CSV) — 100% Offline, Local-Only
+  // =========================================================================
+  const calImport = {
+    fileName: '',
+    items: [], // { uid, dateKey, title, timeLabel, startTime, note, overtime, shiftId, autoShiftId, manualShiftId, manualInclude }
+    minDate: '',
+    maxDate: '',
+    fromDate: '',
+    toDate: '',
+    conflictMode: 'skip', // 'skip' | 'update'
+    activeRangePreset: 'all'
+  };
+
+  function normalizeTextSr(str) {
+    return String(str || '')
+      .toLowerCase()
+      .replace(/č|ć/g, 'c')
+      .replace(/š/g, 's')
+      .replace(/ž/g, 'z')
+      .replace(/đ/g, 'd')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function unescapeICS(val) {
+    return String(val || '')
+      .replace(/\\n|\\N/g, ' ')
+      .replace(/\\,/g, ',')
+      .replace(/\\;/g, ';')
+      .replace(/\\\\/g, '\\')
+      .trim();
+  }
+
+  function parseFlexibleDate(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+
+    // YYYY-MM-DD or YYYY/MM/DD (with optional time)
+    let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (m) return makeValidDateKey(Number(m[1]), Number(m[2]), Number(m[3]));
+
+    // Compact YYYYMMDD
+    m = s.match(/^(\d{4})(\d{2})(\d{2})(?:$|T|\s)/);
+    if (m) return makeValidDateKey(Number(m[1]), Number(m[2]), Number(m[3]));
+
+    // DD.MM.YYYY or DD/MM/YYYY or DD-MM-YYYY (Serbian standard!)
+    m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})\.?/);
+    if (m) {
+      let a = Number(m[1]);
+      let b = Number(m[2]);
+      const y = Number(m[3]);
+      // If first number <= 12 and second > 12, treat as US MM/DD/YYYY
+      if (a <= 12 && b > 12) return makeValidDateKey(y, a, b);
+      return makeValidDateKey(y, b, a);
+    }
+    return null;
+  }
+
+  function makeValidDateKey(y, m, d) {
+    if (y < 2000 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+    return toKey(dt);
+  }
+
+  function parseICSDateTime(rawVal, paramsStr) {
+    const val = String(rawVal || '').trim();
+    const isDateOnly = /VALUE=DATE\b/i.test(paramsStr || '') || /^\d{8}$/.test(val);
+    const m = val.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?/);
+    if (!m) return null;
+
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const da = Number(m[3]);
+    if (isDateOnly || !m[4]) {
+      const date = new Date(y, mo - 1, da);
+      return { date, dateKey: toKey(date), isDateOnly: true, timeStr: '' };
+    }
+
+    const hh = Number(m[4]);
+    const mm = Number(m[5]);
+    const ss = Number(m[6] || 0);
+    const isUtc = m[7] === 'Z';
+    const date = isUtc
+      ? new Date(Date.UTC(y, mo - 1, da, hh, mm, ss))
+      : new Date(y, mo - 1, da, hh, mm, ss);
+
+    const timeStr = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    return { date, dateKey: toKey(date), isDateOnly: false, timeStr };
+  }
+
+  function extractTimeFromText(text) {
+    const m = String(text || '').match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+    if (!m) return '';
+    return `${String(m[1]).padStart(2, '0')}:${m[2]}`;
+  }
+
+  function extractOvertimeFromText(text) {
+    const m = String(text || '').match(/(?:prekovremeno|overtime|ot)\s*[:=]?\s*\+?(\d{1,2})\s*h?/i);
+    return m ? Math.min(12, Math.max(0, Number(m[1]))) : 0;
+  }
+
+  function detectShiftFromEvent(title, note, startTime) {
+    const combinedRaw = `${title || ''} ${note || ''}`.trim();
+    const normTitle = normalizeTextSr(title);
+    const normAll = normalizeTextSr(combinedRaw);
+
+    // 1. Direct match against user's configured shift codes and names (longest code/name first)
+    const sortedShifts = [...state.shifts].sort((a, b) => b.name.length - a.name.length);
+    for (const s of sortedShifts) {
+      const sName = normalizeTextSr(s.name);
+      const sCode = normalizeTextSr(s.code);
+      if (sName && (normTitle === sName || normTitle.includes(sName))) {
+        return s.id;
+      }
+      if (sCode && normTitle === sCode) {
+        return s.id;
+      }
+    }
+
+    // 2. Serbian & international keyword recognition (order matters: leave/sick/free -> III -> II -> I)
+    if (/\b(godisnji|odmor|go|vacation|annual leave|pto|leave)\b/.test(normAll)) return 'odmor';
+    if (/\b(bolovanje|bol|bolestan|lekar|sick|odsustvo)\b/.test(normAll)) return 'bolovanje';
+    if (/\b(slobodan|slobodno|sl|neradni|day off|off|free|odmaram)\b/.test(normAll)) return 'slobodan';
+
+    // Check III / Treća / Noćna before II and I
+    if (/\b(treca|nocna|noc|3\.?\s*smena|smena\s*3|s3|iii|night|3\.?)\b/.test(normTitle) ||
+        /\b(treca|nocna|3\.?\s*smena|smena\s*3|night)\b/.test(normAll)) {
+      return 'treca';
+    }
+    if (/\b(druga|popodnevna|popodne|poslepodne|2\.?\s*smena|smena\s*2|s2|ii|afternoon|evening|2\.?)\b/.test(normTitle) ||
+        /\b(druga|popodnevna|popodne|2\.?\s*smena|smena\s*2|afternoon)\b/.test(normAll)) {
+      return 'druga';
+    }
+    if (/\b(prva|jutarnja|jutro|prepodne|1\.?\s*smena|smena\s*1|s1|i|morning|1\.?)\b/.test(normTitle) ||
+        /\b(prva|jutarnja|prepodne|1\.?\s*smena|smena\s*1|morning)\b/.test(normAll)) {
+      return 'prva';
+    }
+
+    // Short single-letter shift markers (only when exact title)
+    if (normTitle === 'n') return 'treca';
+    if (normTitle === 'p') return 'druga';
+    if (normTitle === 'j' || normTitle === 'd') return 'prva';
+
+    // 3. Fallback by event start time (only if title looks work/shift-related or has explicit start time)
+    const timeStr = startTime || extractTimeFromText(combinedRaw);
+    if (timeStr) {
+      const hour = Number(timeStr.split(':')[0]);
+      if (Number.isFinite(hour)) {
+        if (hour >= 4 && hour < 12) return 'prva';
+        if (hour >= 12 && hour < 20) return 'druga';
+        return 'treca';
+      }
+    }
+
+    return null;
+  }
+
+  function parseICSContent(text) {
+    // Unfold RFC 5545 folded lines
+    const unfolded = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n[ \t]/g, '');
+    const lines = unfolded.split('\n');
+    const rawEvents = [];
+    let current = null;
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed === 'BEGIN:VEVENT') {
+        current = {};
+        continue;
+      }
+      if (trimmed === 'END:VEVENT') {
+        if (current) rawEvents.push(current);
+        current = null;
+        continue;
+      }
+      if (!current || !line) continue;
+
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) continue;
+      const keyPart = line.slice(0, colonIdx);
+      const valPart = line.slice(colonIdx + 1);
+      const semiIdx = keyPart.indexOf(';');
+      const propName = (semiIdx === -1 ? keyPart : keyPart.slice(0, semiIdx)).toUpperCase();
+      const params = semiIdx === -1 ? '' : keyPart.slice(semiIdx + 1);
+
+      if (propName === 'DTSTART') current.dtstart = parseICSDateTime(valPart, params);
+      else if (propName === 'DTEND') current.dtend = parseICSDateTime(valPart, params);
+      else if (propName === 'SUMMARY') current.summary = unescapeICS(valPart);
+      else if (propName === 'DESCRIPTION') current.description = unescapeICS(valPart);
+      else if (propName === 'UID') current.uid = valPart.trim();
+    }
+
+    const items = [];
+    let seq = 0;
+
+    for (const ev of rawEvents) {
+      if (!ev.dtstart) continue;
+      const title = ev.summary || 'Događaj bez naziva';
+      const desc = ev.description || '';
+      const overtime = extractOvertimeFromText(desc);
+      const cleanNote = desc.replace(/Prekovremeno:\s*\+?\d+h\s*\|?\s*/i, '').trim();
+
+      const start = ev.dtstart;
+      const end = ev.dtend;
+      const timeLabel = !start.isDateOnly
+        ? (end && !end.isDateOnly ? `${start.timeStr}–${end.timeStr}` : start.timeStr)
+        : '';
+
+      const detectedShift = detectShiftFromEvent(title, cleanNote, start.timeStr);
+
+      // Expand multi-day all-day events (DTEND is exclusive per RFC 5545)
+      if (start.isDateOnly && end && end.isDateOnly) {
+        const sDate = fromKey(start.dateKey);
+        const eDate = fromKey(end.dateKey);
+        const diffDays = Math.round((eDate - sDate) / 86400000);
+        const span = Math.max(1, Math.min(60, diffDays));
+        for (let i = 0; i < span; i++) {
+          const d = new Date(sDate);
+          d.setDate(sDate.getDate() + i);
+          items.push({
+            uid: `ics-${seq++}`,
+            dateKey: toKey(d),
+            title,
+            timeLabel,
+            startTime: start.timeStr,
+            note: cleanNote,
+            overtime,
+            autoShiftId: detectedShift,
+            manualShiftId: undefined,
+            manualInclude: undefined
+          });
+        }
+      } else {
+        items.push({
+          uid: `ics-${seq++}`,
+          dateKey: start.dateKey,
+          title,
+          timeLabel,
+          startTime: start.timeStr,
+          note: cleanNote,
+          overtime,
+          autoShiftId: detectedShift,
+          manualShiftId: undefined,
+          manualInclude: undefined
+        });
+      }
+    }
+
+    return items;
+  }
+
+  function detectCSVDelimiter(firstLine) {
+    let commas = 0, semis = 0, tabs = 0, inQ = false;
+    for (let i = 0; i < firstLine.length; i++) {
+      const ch = firstLine[i];
+      if (ch === '"') inQ = !inQ;
+      else if (!inQ) {
+        if (ch === ',') commas++;
+        else if (ch === ';') semis++;
+        else if (ch === '\t') tabs++;
+      }
+    }
+    if (tabs > commas && tabs > semis) return '\t';
+    if (semis > commas) return ';';
+    return ',';
+  }
+
+  function parseCSVRows(text) {
+    const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const firstNonEmpty = clean.split('\n').find(l => l.trim().length > 0) || '';
+    const delim = detectCSVDelimiter(firstNonEmpty);
+
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (inQuotes) {
+        if (ch === '"' && clean[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          cell += ch;
+        }
+      } else {
+        if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === delim) {
+          row.push(cell.trim());
+          cell = '';
+        } else if (ch === '\n') {
+          row.push(cell.trim());
+          if (row.some(c => c.length > 0)) rows.push(row);
+          row = [];
+          cell = '';
+        } else {
+          cell += ch;
+        }
+      }
+    }
+    row.push(cell.trim());
+    if (row.some(c => c.length > 0)) rows.push(row);
+    return rows;
+  }
+
+  function parseCSVContent(text) {
+    const rows = parseCSVRows(text);
+    if (rows.length === 0) return [];
+
+    // Detect if row 0 is a header row (contains no valid date in any column)
+    const firstRowHasDate = rows[0].some(c => Boolean(parseFlexibleDate(c)));
+    let dateCol = -1, titleCol = -1, startCol = -1, endCol = -1, noteCol = -1, otCol = -1;
+    let startRowIdx = 0;
+
+    if (!firstRowHasDate) {
+      startRowIdx = 1;
+      const headers = rows[0].map(normalizeTextSr);
+      headers.forEach((h, idx) => {
+        if (dateCol === -1 && /\b(datum|date|dan|start date|pocetak datuma|dtstart)\b/.test(h)) dateCol = idx;
+        else if (titleCol === -1 && /\b(smena|naziv|dogadaj|dogadjaj|subject|summary|title|shift|raspored|oznaka|tip|status)\b/.test(h)) titleCol = idx;
+        else if (startCol === -1 && /\b(vreme|start time|od|pocetak|start)\b/.test(h)) startCol = idx;
+        else if (endCol === -1 && /\b(end time|do|kraj|end)\b/.test(h)) endCol = idx;
+        else if (noteCol === -1 && /\b(beleska|napomena|opis|description|note|komentar)\b/.test(h)) noteCol = idx;
+        else if (otCol === -1 && /\b(prekovremeno|overtime|ot)\b/.test(h)) otCol = idx;
+      });
+    }
+
+    // Fallback column detection by sampling data rows
+    const sampleRows = rows.slice(startRowIdx, startRowIdx + 10);
+    if (dateCol === -1 && sampleRows.length > 0) {
+      const colCount = Math.max(...sampleRows.map(r => r.length));
+      for (let c = 0; c < colCount; c++) {
+        if (sampleRows.some(r => Boolean(parseFlexibleDate(r[c])))) {
+          dateCol = c;
+          break;
+        }
+      }
+    }
+    if (titleCol === -1 && sampleRows.length > 0) {
+      const colCount = Math.max(...sampleRows.map(r => r.length));
+      for (let c = 0; c < colCount; c++) {
+        if (c !== dateCol && c !== startCol && c !== endCol) {
+          titleCol = c;
+          break;
+        }
+      }
+    }
+
+    const items = [];
+    let seq = 0;
+    for (let r = startRowIdx; r < rows.length; r++) {
+      const cols = rows[r];
+      let dateKey = dateCol >= 0 ? parseFlexibleDate(cols[dateCol]) : null;
+      if (!dateKey) {
+        // Try scanning row if column misaligned
+        for (let c = 0; c < cols.length; c++) {
+          const dk = parseFlexibleDate(cols[c]);
+          if (dk) { dateKey = dk; break; }
+        }
+      }
+      if (!dateKey) continue;
+
+      const title = (titleCol >= 0 && cols[titleCol]) ? cols[titleCol] : 'Smena iz CSV';
+      const startTime = startCol >= 0 ? extractTimeFromText(cols[startCol]) : extractTimeFromText(title);
+      const endTime = endCol >= 0 ? extractTimeFromText(cols[endCol]) : '';
+      const timeLabel = startTime ? (endTime ? `${startTime}–${endTime}` : startTime) : '';
+      const note = (noteCol >= 0 && cols[noteCol]) ? cols[noteCol] : '';
+      const overtime = otCol >= 0
+        ? Math.min(12, Math.max(0, Number(String(cols[otCol] || '').replace(/[^\d.]/g, '')) || 0))
+        : extractOvertimeFromText(note);
+
+      const detectedShift = detectShiftFromEvent(title, note, startTime);
+
+      items.push({
+        uid: `csv-${seq++}`,
+        dateKey,
+        title,
+        timeLabel,
+        startTime,
+        note,
+        overtime,
+        autoShiftId: detectedShift,
+        manualShiftId: undefined,
+        manualInclude: undefined
+      });
+    }
+
+    return items;
+  }
+
+  function deduplicateParsedItems(rawItems) {
+    // Prevent intra-file duplicates (same date + same shift/normalized title)
+    const seen = new Set();
+    const unique = [];
+    let intraDups = 0;
+
+    for (const item of rawItems) {
+      const sig = `${item.dateKey}|${item.autoShiftId || normalizeTextSr(item.title)}`;
+      if (seen.has(sig)) {
+        intraDups++;
+        continue;
+      }
+      seen.add(sig);
+      unique.push(item);
+    }
+
+    unique.sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+    return { unique, intraDups };
+  }
+
+  function openCalImportSheet() {
+    document.getElementById('cal-import-sheet-backdrop').classList.add('open');
+  }
+
+  function handleCalendarFileSelected(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const text = String(reader.result || '');
+        const lowerName = (file.name || '').toLowerCase();
+        const isICS = lowerName.endsWith('.ics') || /BEGIN:VCALENDAR|BEGIN:VEVENT/i.test(text);
+        const parsed = isICS ? parseICSContent(text) : parseCSVContent(text);
+
+        if (parsed.length === 0) {
+          showSnackbar('U fajlu nisu pronađeni prepoznatljivi datumi/događaji');
+          return;
+        }
+
+        const { unique, intraDups } = deduplicateParsedItems(parsed);
+        calImport.fileName = file.name;
+        calImport.items = unique;
+        calImport.minDate = unique[0].dateKey;
+        calImport.maxDate = unique[unique.length - 1].dateKey;
+        calImport.fromDate = calImport.minDate;
+        calImport.toDate = calImport.maxDate;
+        calImport.activeRangePreset = 'all';
+
+        document.getElementById('cal-imp-file-label').textContent = file.name;
+        document.getElementById('cal-imp-file-sub').textContent =
+          `Pronađeno ${unique.length} događaja (${isICS ? 'ICS' : 'CSV'})${intraDups ? ` · uklonjeno ${intraDups} duplikata u fajlu` : ''}`;
+        document.getElementById('cal-imp-from').value = calImport.fromDate;
+        document.getElementById('cal-imp-to').value = calImport.toDate;
+        document.getElementById('cal-imp-workspace').style.display = 'block';
+
+        renderCalImportPreview();
+      } catch {
+        showSnackbar('Greška pri čitanju kalendarskog fajla');
+      }
+    };
+    reader.onerror = () => showSnackbar('Nije moguće pročitati izabrani fajl');
+    reader.readAsText(file, 'utf-8');
+  }
+
+  function evaluateImportRow(item) {
+    const shiftId = item.manualShiftId !== undefined ? item.manualShiftId : item.autoShiftId;
+    const existing = state.entries[item.dateKey];
+    let status = 'new'; // 'new' | 'dup' | 'conflict' | 'unknown'
+    let defaultInclude = true;
+
+    if (!shiftId) {
+      status = 'unknown';
+      defaultInclude = false;
+    } else if (existing && existing.shiftId) {
+      if (existing.shiftId === shiftId) {
+        status = 'dup';
+        defaultInclude = false;
+      } else {
+        status = 'conflict';
+        defaultInclude = calImport.conflictMode === 'update';
+      }
+    }
+
+    const included = status === 'dup'
+      ? false
+      : (item.manualInclude !== undefined ? (item.manualInclude && Boolean(shiftId)) : defaultInclude);
+
+    return { shiftId, status, included, existing };
+  }
+
+  function setCalImportRangePreset(preset) {
+    calImport.activeRangePreset = preset;
+    if (preset === 'all') {
+      calImport.fromDate = calImport.minDate;
+      calImport.toDate = calImport.maxDate;
+    } else if (preset === 'month') {
+      const s = new Date(ui.viewYear, ui.viewMonth, 1);
+      const e = new Date(ui.viewYear, ui.viewMonth + 1, 0);
+      calImport.fromDate = toKey(s);
+      calImport.toDate = toKey(e);
+    } else if (preset === 'next30') {
+      const s = new Date(today);
+      const e = new Date(today);
+      e.setDate(e.getDate() + 30);
+      calImport.fromDate = toKey(s);
+      calImport.toDate = toKey(e);
+    } else if (preset === 'year') {
+      calImport.fromDate = `${ui.viewYear}-01-01`;
+      calImport.toDate = `${ui.viewYear}-12-31`;
+    }
+    document.getElementById('cal-imp-from').value = calImport.fromDate;
+    document.getElementById('cal-imp-to').value = calImport.toDate;
+    renderCalImportPreview();
+  }
+
+  function renderCalImportPreview() {
+    document.querySelectorAll('[data-imp-range]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.impRange === calImport.activeRangePreset);
+    });
+
+    const from = calImport.fromDate;
+    const to = calImport.toDate;
+    const filtered = calImport.items.filter(it => (!from || it.dateKey >= from) && (!to || it.dateKey <= to));
+
+    let cntReady = 0, cntDup = 0, cntUnk = 0;
+    const evaluated = filtered.map(item => {
+      const ev = evaluateImportRow(item);
+      if (ev.included) cntReady++;
+      else if (ev.status === 'unknown') cntUnk++;
+      else cntDup++;
+      return { item, ...ev };
+    });
+
+    document.getElementById('cal-imp-cnt-ready').textContent = cntReady;
+    document.getElementById('cal-imp-cnt-dup').textContent = cntDup;
+    document.getElementById('cal-imp-cnt-unk').textContent = cntUnk;
+
+    const confirmBtn = document.getElementById('btn-cal-imp-confirm');
+    const dayWord = cntReady === 1 ? 'dan' : 'dana';
+    confirmBtn.textContent = cntReady > 0 ? `Uvezi ${cntReady} ${dayWord} u raspored` : 'Nema izabranih dana za uvoz';
+    confirmBtn.disabled = cntReady === 0;
+    confirmBtn.style.opacity = cntReady === 0 ? '0.5' : '1';
+
+    const listEl = document.getElementById('cal-imp-preview-list');
+    if (evaluated.length === 0) {
+      listEl.innerHTML = '<div class="sm-empty" style="padding:12px">Nema događaja u izabranom periodu.</div>';
+      return;
+    }
+
+    const shiftOptionsHtml = selectedId => {
+      let opts = `<option value="" ${!selectedId ? 'selected' : ''}>Preskoči</option>`;
+      opts += state.shifts.map(s =>
+        `<option value="${escapeHtml(s.id)}" ${selectedId === s.id ? 'selected' : ''}>${escapeHtml(s.code)} · ${escapeHtml(s.name.split(' ')[0])}</option>`
+      ).join('');
+      return opts;
+    };
+
+    listEl.innerHTML = evaluated.slice(0, 120).map(row => {
+      const dt = fromKey(row.item.dateKey);
+      const dateLbl = `${dt.getDate()}. ${SR_MONTHS_SHORT[dt.getMonth()]} ${dt.getFullYear()}.`;
+      let tagHtml = '<span class="sm-tag-mini new">Novo</span>';
+      if (row.status === 'dup') tagHtml = '<span class="sm-tag-mini dup">Duplikat</span>';
+      else if (row.status === 'conflict') {
+        const exS = row.existing ? getShift(row.existing.shiftId) : null;
+        tagHtml = `<span class="sm-tag-mini conflict">${calImport.conflictMode === 'update' ? 'Izmena' : 'Postoji'}${exS ? ` (${escapeHtml(exS.code)})` : ''}</span>`;
+      } else if (row.status === 'unknown') {
+        tagHtml = '<span class="sm-tag-mini unknown">Neprepoznato</span>';
+      }
+
+      return `
+        <div class="sm-import-row ${row.status === 'dup' ? 'is-dup' : ''}">
+          <div class="sm-import-row-left">
+            <input type="checkbox" class="sm-import-check" data-imp-chk="${row.item.uid}"
+              ${row.included ? 'checked' : ''} ${row.status === 'dup' || !row.shiftId ? 'disabled' : ''}
+              aria-label="Uključi ${escapeHtml(dateLbl)}" />
+            <div style="min-width:0">
+              <div class="sm-import-title">${escapeHtml(row.item.title)}</div>
+              <div class="sm-import-meta">
+                <span>${dateLbl}</span>
+                ${row.item.timeLabel ? `<span>· ${escapeHtml(row.item.timeLabel)}</span>` : ''}
+                ${tagHtml}
+              </div>
+            </div>
+          </div>
+          <select class="sm-import-select" data-imp-sel="${row.item.uid}" aria-label="Smena za ${escapeHtml(dateLbl)}">
+            ${shiftOptionsHtml(row.shiftId)}
+          </select>
+        </div>
+      `;
+    }).join('') + (evaluated.length > 120
+      ? `<div class="sm-empty" style="padding:8px;font-size:12px">Prikazano prvih 120 od ukupno ${evaluated.length} događaja u periodu (svi izabrani će biti uvezeni).</div>`
+      : '');
+
+    listEl.querySelectorAll('[data-imp-chk]').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const it = calImport.items.find(x => x.uid === chk.dataset.impChk);
+        if (it) {
+          it.manualInclude = chk.checked;
+          renderCalImportPreview();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-imp-sel]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const it = calImport.items.find(x => x.uid === sel.dataset.impSel);
+        if (it) {
+          it.manualShiftId = sel.value || null;
+          it.manualInclude = Boolean(sel.value);
+          renderCalImportPreview();
+        }
+      });
+    });
+  }
+
+  function confirmCalendarImport() {
+    const from = calImport.fromDate;
+    const to = calImport.toDate;
+    const filtered = calImport.items.filter(it => (!from || it.dateKey >= from) && (!to || it.dateKey <= to));
+
+    const toImport = [];
+    let skippedCount = 0;
+
+    for (const item of filtered) {
+      const ev = evaluateImportRow(item);
+      if (ev.included && ev.shiftId) {
+        toImport.push({ item, shiftId: ev.shiftId });
+      } else {
+        skippedCount++;
+      }
+    }
+
+    if (toImport.length === 0) {
+      showSnackbar('Nema novih smena za uvoz u izabranom periodu');
+      return;
+    }
+
+    pushUndo();
+    createAutoBackup(`Pre uvoza iz kalendara (${calImport.fileName || 'fajl'})`);
+
+    for (const { item, shiftId } of toImport) {
+      const noteText = item.note || (item.title && normalizeTextSr(item.title) !== normalizeTextSr(getShift(shiftId)?.name || '') ? item.title : '');
+      state.entries[item.dateKey] = {
+        shiftId,
+        overtime: item.overtime || 0,
+        note: noteText.slice(0, 90)
+      };
+    }
+
+    saveState();
+    const firstDt = fromKey(toImport[0].item.dateKey);
+    ui.viewYear = firstDt.getFullYear();
+    ui.viewMonth = firstDt.getMonth();
+    closeSheets();
+    renderAll();
+
+    const importedWord = toImport.length === 1 ? 'dan' : 'dana';
+    showSnackbar(
+      `Uvezeno ${toImport.length} ${importedWord} lokalno${skippedCount > 0 ? ` (preskočeno ${skippedCount})` : ''}`,
+      true
+    );
+  }
+
   // Event Wiring
   function init() {
     // If localStorage was cleared by the browser, attempt seamless recovery from IndexedDB mirror; otherwise persist initial state
@@ -1626,6 +2285,39 @@
     // Quick actions
     document.getElementById('btn-open-rotation').addEventListener('click', openRotationSheet);
     document.getElementById('btn-quick-leave').addEventListener('click', () => switchTab('leave'));
+    document.getElementById('btn-open-cal-import').addEventListener('click', openCalImportSheet);
+    document.getElementById('btn-settings-cal-import').addEventListener('click', openCalImportSheet);
+
+    // Calendar Import (.ICS / .CSV) Sheet events
+    const calFileIn = document.getElementById('cal-import-file-input');
+    document.getElementById('btn-pick-cal-file').addEventListener('click', () => {
+      calFileIn.value = '';
+      calFileIn.click();
+    });
+    calFileIn.addEventListener('change', e => {
+      const f = e.target.files && e.target.files[0];
+      if (f) handleCalendarFileSelected(f);
+    });
+    document.querySelectorAll('[data-imp-range]').forEach(btn => {
+      btn.addEventListener('click', () => setCalImportRangePreset(btn.dataset.impRange));
+    });
+    document.getElementById('cal-imp-from').addEventListener('change', e => {
+      calImport.fromDate = e.target.value;
+      calImport.activeRangePreset = 'custom';
+      renderCalImportPreview();
+    });
+    document.getElementById('cal-imp-to').addEventListener('change', e => {
+      calImport.toDate = e.target.value;
+      calImport.activeRangePreset = 'custom';
+      renderCalImportPreview();
+    });
+    document.getElementById('cal-imp-conflict-mode').addEventListener('change', e => {
+      calImport.conflictMode = e.target.value;
+      // Reset manual includes on conflict mode switch so policy applies cleanly
+      calImport.items.forEach(it => { it.manualInclude = undefined; });
+      renderCalImportPreview();
+    });
+    document.getElementById('btn-cal-imp-confirm').addEventListener('click', confirmCalendarImport);
 
     // Touch swipe on calendar for Android feel
     let touchStartX = 0;
