@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0E1116" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Smena — samostalna mobilna PWA aplikacija za praćenje radnih smena, slobodnih dana i godišnjeg odmora bez interneta." />
+  <title>Smena — Praćenje radnih smena</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="sm-app" class="sm-app">
+    <!-- Top App Bar -->
+    <header class="sm-topbar">
+      <div class="sm-brand">
+        <div class="sm-brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="17" rx="3" />
+            <line x1="16" y1="2" x2="16" y2="6" />
+            <line x1="8" y1="2" x2="8" y2="6" />
+            <line x1="3" y1="10" x2="21" y2="10" />
+            <circle cx="8" cy="15" r="1.4" fill="#F59E0B" stroke="none" />
+            <circle cx="12" cy="15" r="1.4" fill="#F97316" stroke="none" />
+            <circle cx="16" cy="15" r="1.4" fill="#38BDF8" stroke="none" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="sm-brand-title">Smena <span id="offline-badge" class="sm-status-pill offline" style="display:none">Offline</span></h1>
+          <span class="sm-brand-sub">Raspored i evidencija rada</span>
+        </div>
+      </div>
+
+      <div class="sm-topbar-actions">
+        <button id="btn-today" type="button" class="sm-pill-btn">Danas</button>
+        <button id="btn-paint-toggle" type="button" class="sm-icon-btn" title="Brzi unos smena" aria-label="Brzi unos smena">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z" />
+            <path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7" />
+          </svg>
+        </button>
+        <button id="btn-wide-toggle" type="button" class="sm-icon-btn sm-wide-toggle" title="Promeni širinu prikaza" aria-label="Promeni širinu prikaza">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="16" rx="2" />
+            <path d="M9 4v16" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="sm-main">
+      <!-- TAB 1: KALENDAR -->
+      <section class="sm-tab-panel active" data-tab="calendar" aria-label="Kalendar smena">
+        <!-- Android Chrome PWA Install Banner (shown automatically when installable) -->
+        <div id="pwa-install-banner" class="sm-install-banner">
+          <div style="min-width:0">
+            <div style="font-size:13.5px;font-weight:700">Instaliraj Smena aplikaciju</div>
+            <div style="font-size:12px;color:var(--sm-text-sec)">Radi bez interneta direktno sa početnog ekrana</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            <button id="btn-banner-install" type="button" class="sm-pill-btn active">Instaliraj</button>
+            <button id="btn-banner-dismiss" type="button" class="sm-icon-btn" style="width:32px;height:32px" aria-label="Zatvori obaveštenje">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="today-banner" class="sm-today-banner" role="button" tabindex="0" aria-label="Današnja smena"></div>
+
+        <!-- Paint Mode Bar -->
+        <div id="paint-bar" class="sm-paint-bar">
+          <div class="sm-paint-head">
+            <span><strong>Brzi unos:</strong> izaberi smenu i dodiruj dane</span>
+            <button id="btn-paint-done" type="button" class="sm-pill-btn" style="height:28px;padding:0 10px;font-size:12px">Završi</button>
+          </div>
+          <div id="paint-brushes" class="sm-paint-brushes"></div>
+        </div>
+
+        <!-- Calendar Card -->
+        <div id="cal-card" class="sm-calendar-card">
+          <div class="sm-month-bar" style="margin-bottom:10px">
+            <button id="btn-prev-month" type="button" class="sm-icon-btn" aria-label="Prethodni mesec">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <div id="cal-month-title" class="sm-month-title">Decembar 2026</div>
+            <button id="btn-next-month" type="button" class="sm-icon-btn" aria-label="Sledeći mesec">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+            </button>
+          </div>
+
+          <div class="sm-weekdays">
+            <div class="sm-weekday">Pon</div>
+            <div class="sm-weekday">Uto</div>
+            <div class="sm-weekday">Sre</div>
+            <div class="sm-weekday">Čet</div>
+            <div class="sm-weekday">Pet</div>
+            <div class="sm-weekday weekend">Sub</div>
+            <div class="sm-weekday weekend">Ned</div>
+          </div>
+
+          <div id="cal-days-grid" class="sm-days-grid"></div>
+        </div>
+
+        <!-- Shift Legend (click to filter) -->
+        <div>
+          <div style="font-size:12px;color:var(--sm-text-muted);margin-bottom:7px;display:flex;justify-content:space-between">
+            <span>Smene u mesecu (dodirni za isticanje)</span>
+          </div>
+          <div id="cal-legend" class="sm-legend-strip"></div>
+        </div>
+
+        <!-- Quick Action Cards -->
+        <div class="sm-quick-row">
+          <button id="btn-open-rotation" type="button" class="sm-quick-card">
+            <div class="sm-quick-icon">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+            </div>
+            <div>
+              <div class="sm-quick-title">Šablon smena</div>
+              <div class="sm-quick-sub">Auto-popuna rotacije</div>
+            </div>
+          </button>
+
+          <button id="btn-quick-leave" type="button" class="sm-quick-card">
+            <div class="sm-quick-icon">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              </svg>
+            </div>
+            <div>
+              <div class="sm-quick-title">Planiraj odmor</div>
+              <div class="sm-quick-sub">Godišnji i slobodni</div>
+            </div>
+          </button>
+        </div>
+
+        <!-- Monthly Notes & Holidays -->
+        <div id="cal-notes-card" class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:9px">
+            <h2 class="sm-card-title">Beleške i praznici u mesecu</h2>
+          </div>
+          <div id="cal-notes-list" class="sm-mini-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: GODIŠNJI ODMOR I SLOBODNI DANI -->
+      <section class="sm-tab-panel" data-tab="leave" aria-label="Godišnji odmor i slobodni dani">
+        <div class="sm-card">
+          <div class="sm-card-header">
+            <div>
+              <h2 class="sm-card-title">Godišnji odmor</h2>
+              <div class="sm-card-subtitle">Evidencija iskorišćenih i preostalih dana</div>
+            </div>
+            <span id="leave-year-badge" class="sm-badge-inline" style="background:var(--sm-primary-dim);color:var(--sm-primary)">2026. godina</span>
+          </div>
+
+          <div class="sm-leave-hero">
+            <div class="sm-ring-wrap">
+              <svg width="96" height="96" viewBox="0 0 96 96" style="transform:rotate(-90deg)">
+                <circle cx="48" cy="48" r="38" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="8" />
+                <circle id="leave-ring-progress" cx="48" cy="48" r="38" fill="none" stroke="#2DD4BF" stroke-width="8" stroke-linecap="round" />
+              </svg>
+              <div class="sm-ring-center">
+                <span id="leave-remaining-num" class="sm-ring-num">0</span>
+                <span class="sm-ring-label">preostalo</span>
+              </div>
+            </div>
+
+            <div class="sm-leave-stats">
+              <div class="sm-stat-box">
+                <div id="leave-total-val" class="sm-stat-box-val">25</div>
+                <div class="sm-stat-box-lbl">Ukupno dana</div>
+              </div>
+              <div class="sm-stat-box">
+                <div id="leave-used-val" class="sm-stat-box-val" style="color:#CBD5E1">0</div>
+                <div class="sm-stat-box-lbl">Iskorišćeno</div>
+              </div>
+              <div class="sm-stat-box">
+                <div id="leave-planned-val" class="sm-stat-box-val" style="color:#5EEAD4">0</div>
+                <div class="sm-stat-box-lbl">Planirano</div>
+              </div>
+              <div class="sm-stat-box">
+                <div id="leave-old-val" class="sm-stat-box-val" style="color:#FCD34D">3</div>
+                <div class="sm-stat-box-lbl">Stari odmor</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Evidencija slobodnih dana -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <h2 class="sm-card-title">Slobodni dani i odsustva</h2>
+          </div>
+
+          <div class="sm-kpi-grid" style="grid-template-columns:repeat(3,1fr);margin-bottom:12px">
+            <div class="sm-stat-box">
+              <div id="free-month-val" class="sm-stat-box-val" style="color:#34D399">0</div>
+              <div class="sm-stat-box-lbl">Slobodno (mesec)</div>
+            </div>
+            <div class="sm-stat-box">
+              <div id="free-year-val" class="sm-stat-box-val">0</div>
+              <div class="sm-stat-box-lbl">Slobodno (godina)</div>
+            </div>
+            <div class="sm-stat-box">
+              <div id="sick-year-val" class="sm-stat-box-val" style="color:#FB7185">0</div>
+              <div class="sm-stat-box-lbl">Bolovanje (god.)</div>
+            </div>
+          </div>
+
+          <div class="sm-switch-row" style="padding:4px 0 0">
+            <div>
+              <div style="font-size:13.5px;font-weight:600">Zarađeni slobodni dani</div>
+              <div style="font-size:12px;color:var(--sm-text-sec)">Kompenzacija za prekovremeni rad</div>
+            </div>
+            <div class="sm-stepper">
+              <button id="earned-minus" type="button" class="sm-step-btn" aria-label="Smanji">−</button>
+              <span id="earned-free-val" class="sm-step-val">2</span>
+              <button id="earned-plus" type="button" class="sm-step-btn" aria-label="Povećaj">+</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Brzo dodavanje godišnjeg odmora -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <div>
+              <h2 class="sm-card-title">Dodaj period godišnjeg odmora</h2>
+              <div class="sm-card-subtitle">Automatski označava dane u kalendaru</div>
+            </div>
+          </div>
+
+          <div class="sm-form-grid" style="margin-bottom:10px">
+            <label class="sm-field">
+              <span class="sm-label">Od datuma</span>
+              <input id="leave-from" type="date" class="sm-input" />
+            </label>
+            <label class="sm-field">
+              <span class="sm-label">Do datuma</span>
+              <input id="leave-to" type="date" class="sm-input" />
+            </label>
+          </div>
+
+          <label class="sm-field" style="margin-bottom:8px">
+            <span class="sm-label">Napomena (opciono)</span>
+            <input id="leave-note" type="text" class="sm-input" placeholder="npr. Letnji odmor, Planina..." maxlength="60" />
+          </label>
+
+          <div class="sm-switch-row">
+            <span style="font-size:13px">Preskoči vikende (subota i nedelja)</span>
+            <label class="sm-switch">
+              <input id="leave-skip-weekends" type="checkbox" checked />
+              <span class="sm-switch-slider"></span>
+            </label>
+          </div>
+
+          <div class="sm-switch-row" style="padding-top:2px;margin-bottom:8px">
+            <span style="font-size:13px">Preskoči državne praznike</span>
+            <label class="sm-switch">
+              <input id="leave-skip-holidays" type="checkbox" checked />
+              <span class="sm-switch-slider"></span>
+            </label>
+          </div>
+
+          <div id="leave-range-preview" style="font-size:12.5px;color:var(--sm-primary);margin-bottom:11px;font-weight:500"></div>
+          <button id="btn-leave-submit" type="button" class="sm-btn-primary">Upiši godišnji odmor</button>
+        </div>
+
+        <!-- Lista termina odmora -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <h2 class="sm-card-title">Termini godišnjeg odmora</h2>
+          </div>
+          <div id="leave-periods-list" class="sm-mini-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: STATISTIKA I PREGLED -->
+      <section class="sm-tab-panel" data-tab="stats" aria-label="Statistika radnih sati">
+        <div class="sm-month-bar">
+          <button id="btn-stats-prev" type="button" class="sm-icon-btn" aria-label="Prethodni mesec">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <div id="stats-month-title" class="sm-month-title">Decembar 2026</div>
+          <button id="btn-stats-next" type="button" class="sm-icon-btn" aria-label="Sledeći mesec">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </div>
+
+        <div class="sm-kpi-grid">
+          <div class="sm-kpi-card">
+            <div class="sm-kpi-label">Ukupno radnih sati</div>
+            <div id="kpi-total-hours" class="sm-kpi-value" style="color:var(--sm-primary)">0 h</div>
+            <div class="sm-kpi-sub">Sa prekovremenim</div>
+          </div>
+          <div class="sm-kpi-card">
+            <div class="sm-kpi-label">Radnih dana</div>
+            <div id="kpi-work-days" class="sm-kpi-value">0</div>
+            <div class="sm-kpi-sub">Aktivne smene</div>
+          </div>
+          <div class="sm-kpi-card">
+            <div class="sm-kpi-label">Noćni rad</div>
+            <div id="kpi-night-hours" class="sm-kpi-value" style="color:#38BDF8">0 h</div>
+            <div class="sm-kpi-sub">Uvećanje +26%</div>
+          </div>
+          <div class="sm-kpi-card">
+            <div class="sm-kpi-label">Prekovremeno</div>
+            <div id="kpi-overtime" class="sm-kpi-value" style="color:#F59E0B">+0 h</div>
+            <div class="sm-kpi-sub">Dodatni sati</div>
+          </div>
+        </div>
+
+        <!-- Raspodela po smenama -->
+        <div class="sm-card">
+          <div class="sm-card-header">
+            <h2 class="sm-card-title">Raspodela smena u mesecu</h2>
+          </div>
+          <div id="stats-bar-list" class="sm-bar-list"></div>
+        </div>
+
+        <!-- Godišnji pregled sati -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:4px">
+            <div>
+              <h2 class="sm-card-title">Sati po mesecima</h2>
+              <div class="sm-card-subtitle">Dodirni mesec za detalje</div>
+            </div>
+          </div>
+          <div id="stats-year-chart" class="sm-year-chart"></div>
+        </div>
+
+        <!-- Procena mesečne zarade -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <div>
+              <h2 class="sm-card-title">Okvirna procena zarade</h2>
+              <div class="sm-card-subtitle">Uračunava noćni (+26%), prekovremeni (+26%) i praznik (+110%)</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px">
+            <label for="stats-hourly-rate" class="sm-label" style="font-size:13px">Neto satnica (RSD)</label>
+            <input id="stats-hourly-rate" type="number" min="0" step="10" class="sm-input" style="width:128px;text-align:right;font-weight:700" />
+          </div>
+          <div style="background:var(--sm-surface-2);border-radius:12px;padding:12px">
+            <div style="font-size:12px;color:var(--sm-text-sec)">Procenjena mesečna zarada</div>
+            <div id="stats-est-total" style="font-size:22px;font-weight:800;color:var(--sm-primary);margin-top:2px;font-variant-numeric:tabular-nums">0 RSD</div>
+            <div id="stats-est-breakdown" style="font-size:12px;color:var(--sm-text-sec);margin-top:4px"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: PODEŠAVANJA -->
+      <section class="sm-tab-panel" data-tab="settings" aria-label="Podešavanja aplikacije">
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:6px">
+            <div>
+              <h2 class="sm-card-title">Boje i radno vreme smena</h2>
+              <div class="sm-card-subtitle">Prilagodi boje i satnicu svom poslu</div>
+            </div>
+          </div>
+          <div id="set-shifts-list"></div>
+        </div>
+
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:6px">
+            <h2 class="sm-card-title">Fond godišnjeg odmora</h2>
+          </div>
+
+          <div class="sm-switch-row">
+            <div>
+              <div style="font-size:13.5px;font-weight:600">Novi godišnji odmor</div>
+              <div style="font-size:12px;color:var(--sm-text-sec)">Zakonski minimum u Srbiji je 20 dana</div>
+            </div>
+            <div class="sm-stepper">
+              <button id="set-annual-minus" type="button" class="sm-step-btn" aria-label="Smanji">−</button>
+              <span id="set-annual-days" class="sm-step-val">22</span>
+              <button id="set-annual-plus" type="button" class="sm-step-btn" aria-label="Povećaj">+</button>
+            </div>
+          </div>
+
+          <div class="sm-switch-row">
+            <div>
+              <div style="font-size:13.5px;font-weight:600">Stari odmor (preneti dani)</div>
+              <div style="font-size:12px;color:var(--sm-text-sec)">Neiskorišćeni dani iz prethodne godine</div>
+            </div>
+            <div class="sm-stepper">
+              <button id="set-carried-minus" type="button" class="sm-step-btn" aria-label="Smanji">−</button>
+              <span id="set-carried-days" class="sm-step-val">3</span>
+              <button id="set-carried-plus" type="button" class="sm-step-btn" aria-label="Povećaj">+</button>
+            </div>
+          </div>
+
+          <div class="sm-divider"></div>
+
+          <div class="sm-switch-row" style="padding:2px 0">
+            <div>
+              <div style="font-size:13.5px;font-weight:600">Državni praznici Srbije</div>
+              <div style="font-size:12px;color:var(--sm-text-sec)">Obeleži neradne praznike u kalendaru</div>
+            </div>
+            <label class="sm-switch">
+              <input id="set-show-holidays" type="checkbox" checked />
+              <span class="sm-switch-slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Rezervne kopije, JSON izvoz i uvoz -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <div>
+              <h2 class="sm-card-title">Rezervne kopije i JSON podaci</h2>
+              <div id="backup-status-sub" class="sm-card-subtitle">Svi podaci se čuvaju lokalno na telefonu</div>
+            </div>
+            <span id="offline-ready-badge" class="sm-badge-inline" style="background:rgba(52,211,153,0.14);color:#6EE7B7">Lokalno</span>
+          </div>
+
+          <div class="sm-btn-grid-2" style="margin-bottom:8px">
+            <button id="btn-export-json" type="button" class="sm-btn-primary" style="min-height:42px;font-size:13px">Izvezi JSON</button>
+            <button id="btn-import-json" type="button" class="sm-btn-secondary" style="min-height:42px;font-size:13px">Uvezi JSON</button>
+          </div>
+          <input id="import-json-input" type="file" accept=".json,application/json" style="display:none" />
+
+          <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+            <button id="btn-snapshot-now" type="button" class="sm-btn-secondary">Napravi lokalni snimak sada</button>
+            <button id="btn-export-ics" type="button" class="sm-btn-secondary">Izvezi u Google Kalendar (.ics)</button>
+          </div>
+
+          <div class="sm-divider"></div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+            <span class="sm-label">Automatske lokalne kopije (poslednjih 7)</span>
+            <span id="auto-backup-count" style="font-size:11.5px;color:var(--sm-text-muted)">0</span>
+          </div>
+          <div id="auto-backups-list" class="sm-mini-list"></div>
+        </div>
+
+        <!-- Instalacija na Android i upravljanje podacima -->
+        <div class="sm-card">
+          <div class="sm-card-header" style="margin-bottom:10px">
+            <div>
+              <h2 class="sm-card-title">Aplikacija na telefonu (PWA)</h2>
+              <div id="pwa-status-sub" class="sm-card-subtitle">Radi potpuno bez interneta nakon prvog učitavanja</div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <button id="btn-settings-install" type="button" class="sm-btn-primary" style="display:none">Instaliraj Smena na početni ekran</button>
+            <button id="btn-reset-demo" type="button" class="sm-btn-secondary">Vrati početne demo podatke</button>
+            <button id="btn-clear-all" type="button" class="sm-btn-danger">Obriši ceo raspored</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Android Material 3 Bottom Navigation Bar -->
+    <nav class="sm-bottom-nav" role="tablist" aria-label="Glavna navigacija">
+      <button type="button" class="sm-nav-item active" data-tab="calendar" role="tab" aria-selected="true">
+        <span class="sm-nav-pill">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="2.5" />
+            <line x1="16" y1="2" x2="16" y2="6" />
+            <line x1="8" y1="2" x2="8" y2="6" />
+            <line x1="3" y1="10" x2="21" y2="10" />
+          </svg>
+        </span>
+        <span class="sm-nav-label">Kalendar</span>
+      </button>
+
+      <button type="button" class="sm-nav-item" data-tab="leave" role="tab" aria-selected="false">
+        <span class="sm-nav-pill">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+        </span>
+        <span class="sm-nav-label">Odmor</span>
+      </button>
+
+      <button type="button" class="sm-nav-item" data-tab="stats" role="tab" aria-selected="false">
+        <span class="sm-nav-pill">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="20" x2="18" y2="10" />
+            <line x1="12" y1="20" x2="12" y2="4" />
+            <line x1="6" y1="20" x2="6" y2="14" />
+          </svg>
+        </span>
+        <span class="sm-nav-label">Pregled</span>
+      </button>
+
+      <button type="button" class="sm-nav-item" data-tab="settings" role="tab" aria-selected="false">
+        <span class="sm-nav-pill">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          </svg>
+        </span>
+        <span class="sm-nav-label">Više</span>
+      </button>
+    </nav>
+
+    <!-- Bottom Sheet: Izmena dana -->
+    <div id="day-sheet-backdrop" class="sm-sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="sheet-day-title">
+      <div class="sm-sheet">
+        <div class="sm-sheet-handle"></div>
+        <div class="sm-sheet-head">
+          <div>
+            <h3 id="sheet-day-title" class="sm-sheet-title">Izaberi smenu</h3>
+            <div id="sheet-day-holiday"></div>
+          </div>
+          <button type="button" class="sm-icon-btn" data-close-sheet aria-label="Zatvori">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div id="sheet-shift-grid" class="sm-shift-grid"></div>
+
+        <div class="sm-switch-row" style="margin-bottom:8px">
+          <div>
+            <div style="font-size:13.5px;font-weight:600">Prekovremeni sati</div>
+            <div style="font-size:12px;color:var(--sm-text-sec)">Dodaj sate iznad redovne smene</div>
+          </div>
+          <div class="sm-stepper">
+            <button id="sheet-ot-minus" type="button" class="sm-step-btn" aria-label="Smanji">−</button>
+            <span id="sheet-ot-val" class="sm-step-val" style="min-width:44px">+0 h</span>
+            <button id="sheet-ot-plus" type="button" class="sm-step-btn" aria-label="Povećaj">+</button>
+          </div>
+        </div>
+
+        <label class="sm-field" style="margin-bottom:14px">
+          <span class="sm-label">Beleška za dan</span>
+          <input id="sheet-note-input" type="text" class="sm-input" placeholder="npr. Zamena sa kolegom, popis, dežurstvo..." maxlength="90" />
+        </label>
+
+        <div style="display:grid;grid-template-columns:1fr 2fr;gap:8px">
+          <button id="btn-day-clear" type="button" class="sm-btn-danger">Ukloni</button>
+          <button id="btn-day-save" type="button" class="sm-btn-primary">Sačuvaj</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Sheet: Šablon smena (Rotacija) -->
+    <div id="rotation-sheet-backdrop" class="sm-sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="rot-sheet-title">
+      <div class="sm-sheet">
+        <div class="sm-sheet-handle"></div>
+        <div class="sm-sheet-head">
+          <div>
+            <h3 id="rot-sheet-title" class="sm-sheet-title">Šablon smena (Rotacija)</h3>
+            <div class="sm-sheet-sub">Automatski popuni kalendar ponavljajućim rasporedom</div>
+          </div>
+          <button type="button" class="sm-icon-btn" data-close-sheet aria-label="Zatvori">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div class="sm-label" style="margin-bottom:6px">Gotovi šabloni</div>
+        <div id="rot-presets" class="sm-preset-list"></div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span class="sm-label">Redosled smena (dodirni čip za uklanjanje)</span>
+          <button id="btn-rot-clear" type="button" style="border:none;background:none;color:var(--sm-danger);font-size:12px;font-weight:600;cursor:pointer">Očisti</button>
+        </div>
+        <div id="rot-seq-box" class="sm-seq-box" style="margin-bottom:8px"></div>
+        <div id="rot-add-bar" class="sm-paint-brushes" style="margin-bottom:12px"></div>
+
+        <div class="sm-form-grid" style="margin-bottom:8px">
+          <label class="sm-field">
+            <span class="sm-label">Početni datum</span>
+            <input id="rot-start-date" type="date" class="sm-input" />
+          </label>
+          <label class="sm-field">
+            <span class="sm-label">Trajanje popune</span>
+            <select id="rot-duration" class="sm-select">
+              <option value="31">31 dan (1 mesec)</option>
+              <option value="62">62 dana (2 meseca)</option>
+              <option value="90">90 dana (3 meseca)</option>
+              <option value="180">180 dana (6 meseci)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="sm-switch-row" style="margin-bottom:12px">
+          <span style="font-size:13px">Sačuvaj već upisan godišnji i bolovanje</span>
+          <label class="sm-switch">
+            <input id="rot-keep-leave" type="checkbox" checked />
+            <span class="sm-switch-slider"></span>
+          </label>
+        </div>
+
+        <button id="btn-rot-apply" type="button" class="sm-btn-primary">Primeni šablon na kalendar</button>
+      </div>
+    </div>
+
+    <!-- Android Snackbar -->
+    <div id="sm-snackbar" class="sm-snackbar" role="status" aria-live="polite">
+      <span id="sm-snack-msg">Sačuvano</span>
+      <button id="sm-snack-undo" type="button" class="sm-snack-undo">Poništi</button>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
